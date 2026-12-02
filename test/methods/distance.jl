@@ -45,6 +45,19 @@ c1 = LG.GeometryCollection([pt1, r1, p1])
     @test GO.distance($pt4, $r1) ≈ LG.distance($pt4, $r1)
 end
 
+@testset "Closing segment of curves" begin
+    points = [(0.0, 0.0), (0.0, 5.0), (5.0, 5.0), (5.0, 0.0)]
+    closed_points = [points; [first(points)]]
+    point = (2.5, -1.0)
+    for coords in (points, closed_points)
+        ring = GI.LinearRing(coords)
+        @test GO.distance(point, ring) == 1.0
+        @test GO.distance(point, GI.Polygon([ring])) == 1.0
+    end
+    @test GO.distance(point, GI.LineString(points)) ≈ hypot(2.5, 1.0)
+    @test GO.distance(point, GI.LineString(closed_points)) == 1.0
+end
+
 @testset_implementations "Where GeometryCollection exists" [LG, AG, GI] begin
     @test GO.distance($pt1, c1) == LG.distance($pt1, c1)
 end
