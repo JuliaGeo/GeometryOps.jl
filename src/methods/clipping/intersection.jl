@@ -122,7 +122,7 @@ function _intersection(
     end
     polys = Vector{_get_poly_type(T, _fh_out_point_type(alg.manifold, poly_a, T))}()
     for poly_b in GI.getpolygon(multipoly_b)
-        append!(polys, intersection(alg, poly_a, poly_b, T; target))
+        append!(polys, _intersection(alg, target, T, GI.trait(poly_a), poly_a, GI.trait(poly_b), poly_b; exact = True()))
     end
     return polys
 end
@@ -138,7 +138,7 @@ function _intersection(
     P = _fh_out_point_type(alg.manifold, multipoly_a, T)
     polys = _get_poly_type(T, P)[]
     for poly_a in GI.getpolygon(multipoly_a)
-        append!(polys, intersection(alg, poly_a, poly_b, T; target))
+        append!(polys, _intersection(alg, target, T, GI.trait(poly_a), poly_a, GI.trait(poly_b), poly_b; exact = True()))
     end
     return polys
 end
@@ -158,7 +158,7 @@ function _intersection(
     end
     polys = Vector{_get_poly_type(T, _fh_out_point_type(alg.manifold, multipoly_a, T))}()
     for poly_a in GI.getpolygon(multipoly_a)
-        append!(polys, intersection(alg, poly_a, multipoly_b, T; target, fix_multipoly))
+        append!(polys, _intersection(alg, target, T, GI.trait(poly_a), poly_a, GI.trait(multipoly_b), multipoly_b; exact = True(), fix_multipoly))
     end
     return polys
 end
@@ -246,7 +246,7 @@ function _intersection_points(manifold::M, accelerator::A, ::Type{T}, ::GI.Abstr
 
     function f_on_each_maybe_intersect((a_edge, a_idx), (b_edge, b_idx))
         line_orient, intr1, intr2 = _intersection_point(manifold, T, a_edge, b_edge; exact)
-        line_orient == line_out && return LoopStateMachine.Action(:continue) # use LoopStateMachine.Continue() to skip this edge - in this case it doesn't matter but you could use it to e.g. break once you found the first intersecting point.
+        line_orient == line_out && return LoopStateMachine.Action(:continue) # `Action(:continue)` skips this edge - in this case it doesn't matter but you could use it to e.g. break once you found the first intersecting point.
         pt1, _ = intr1
         push!(result, _fh_as_point(P, pt1, T))  # if not line_out, there is at least one intersection point
         if line_orient == line_over # if line_over, there are two intersection points
@@ -272,7 +272,7 @@ function _intersection_points(manifold::M, accelerator::A, ::Type{T}, ::GI.Abstr
     returned from `_intersection_point`, but this would be different for curves vs polygons
     vs multipolygons depending on if the shape is closed. This then wouldn't allow using the
     `to_edges` functionality.  =# 
-    unique!(sort!(result; by = Tuple))
+    unique!(sort!(result; by = p -> Tuple(p)))  # a `DataType` as `by` is called dynamically
     return result
 end
 
