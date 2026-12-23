@@ -91,13 +91,13 @@ caps live in the UnitSphericalGeometryCore sublibrary of this repository, which
 GeometryOps depends on.
 
 ```@autodocs
-Modules = [UnitSphericalGeometryCore]
+Modules = [Main.UnitSphericalGeometryCore]
 ```
 
 ### RobustCrossProduct
 
 ```@autodocs
-Modules = [UnitSphericalGeometryCore.RobustCrossProduct]
+Modules = [Main.UnitSphericalGeometryCore.RobustCrossProduct]
 ```
 
 ### SpatialTreeInterface
