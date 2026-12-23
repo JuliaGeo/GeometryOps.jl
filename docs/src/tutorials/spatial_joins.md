@@ -101,7 +101,7 @@ Here, you can see that the colors were assigned appropriately to the scattered p
 
 ### Coordinate reference systems
 
-The join takes its manifold from the tables' CRS (`GeoInterface.crs`).  When both tables have a geographic CRS, such as `EPSG(4326)`, the tree and the predicate work on `Spherical()`, so a polygon crossing the antimeridian matches the points it covers on the globe.  Otherwise the join is planar.  Tables on different manifolds, say one geographic and one projected or without a CRS, throw an `ArgumentError`; reproject one of them first.  Classifying a CRS as geographic needs Proj.jl to be loaded.  A predicate inside a composite condition (`by_pred(...) & by_key(...)`) is always planar.
+The join takes its manifold from the tables' CRS (`GeoInterface.crs`).  When both tables have a geographic CRS, such as `EPSG(4326)`, the tree and the predicate work on `Spherical()`, so a polygon crossing the antimeridian matches the points it covers on the globe.  Otherwise the join is planar.  Tables on different manifolds, say one geographic and one projected or without a CRS, throw an `ArgumentError`; reproject one of them first.  Classifying a CRS as geographic needs Proj.jl to be loaded.  `GO.overlaps` has no spherical implementation, so it throws an `ArgumentError` on two geographic tables; the other predicates, `crosses` included, work on the sphere.  A predicate inside a composite condition (`by_pred(...) & by_key(...)`) is always planar.
 
 ## Real-world example
 

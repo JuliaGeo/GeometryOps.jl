@@ -2,7 +2,7 @@
 
 using ..SpatialTreeInterface
 import ..SpatialTreeInterface: spatialtree, isspatialtree, isleaf, nchild, getchild,
-    child_indices_extents, depth_first_search, sanitize_predicate
+    child_indices_extents, split_weight, subtree_indices, sanitize_predicate
 
 """
     RTreeNode{T, E}
@@ -60,6 +60,19 @@ function child_indices_extents(node::RTreeNode)
     return ((@inbounds(indices[i]), @inbounds(extents[i])) for i in range)
 end
 
+# The leaf slots under a node form one contiguous window.  A node at level `l`
+# spans `nodecapacity^(nlev - l)` slots, since the leaf entries sit at level
+# `nlev`; the last node of a level is clipped to the leaf count.
+@inline function _leaf_range(node::RTreeNode)
+    span = node.tree.nodecapacity^(length(node.tree.levels) - node.level)
+    lo = (node.index - 1) * span + 1
+    hi = min(node.index * span, length(node.tree.levels[end]))
+    return lo:hi
+end
+
+split_weight(node::RTreeNode) = length(_leaf_range(node))
+subtree_indices(node::RTreeNode) = view(node.tree.indices, _leaf_range(node))
+
 # The tree itself acts as the (implicit) root node.
 _rootnode(tree::RTree) = RTreeNode(tree, 0, 1, tree.extent)
 
@@ -68,30 +81,35 @@ nchild(tree::RTree) = length(tree.levels[1])
 getchild(tree::RTree) = getchild(_rootnode(tree))
 getchild(tree::RTree, i) = getchild(_rootnode(tree), i)
 child_indices_extents(tree::RTree) = child_indices_extents(_rootnode(tree))
+split_weight(tree::RTree) = length(tree.indices)
+subtree_indices(tree::RTree) = tree.indices
 
 # ## Queries
-
-# A geometry is queried by its extent on the tree's manifold.
+# `SpatialTreeInterface.query(tree, extent_or_geom_or_predicate)` works on an
+# `RTree` as it does on every other tree; there is no `RTree`-specific query.
+# The one thing an `RTree` adds is the manifold: a geometry is queried by its
+# extent on the tree's manifold, so a lon/lat `GI.extent` is never compared
+# against a spherical tree's unit-sphere extents.
 sanitize_predicate(tree::RTree, pred) = _sanitize_predicate(tree.manifold, GI.trait(pred), pred)
 sanitize_predicate(tree::RTree, pred::Extents.Extent) = sanitize_predicate(pred)
 _sanitize_predicate(m, ::Nothing, pred) = sanitize_predicate(pred)
-_sanitize_predicate(m, ::GI.AbstractTrait, geom) = sanitize_predicate(Extents.extent(m, geom))
-
-"""
-    query(tree::RTree, extent_or_geom)
-
-Indices (into the collection the tree was built from) of every leaf whose
-extent intersects the given extent — or the extent of the given geometry on
-the tree's manifold — in ascending order.
-"""
-query(tree::RTree, ext::Extents.Extent) =
-    sort!(depth_first_search(Base.Fix1(Extents.intersects, ext), tree))
-function query(tree::RTree, geom)
-    ext = Extents.extent(tree.manifold, geom)
-    isnothing(ext) && throw(ArgumentError("no extent found on $(typeof(geom))"))
-    return query(tree, ext)
+function _sanitize_predicate(m, ::GI.AbstractTrait, geom)
+    ext = Extents.extent(m, geom)
+    isnothing(ext) && throw(ArgumentError("no extent found on $(typeof(geom)); cannot query a tree with it"))
+    return sanitize_predicate(ext)
 end
 
+"""
+    spatialtree([manifold::Manifold], geometries)
+
+Build a default packed STR [`RTree`](@ref) from an iterable of geometries, over
+their extents on `manifold` (`Planar()` if not given).  This is GeometryOps'
+method for `SpatialTreeInterface.spatialtree`.
+
+`missing` and `nothing` entries are skipped, as are empty geometries.  Queries
+return indices into `geometries` regardless, so the skipped entries do not
+shift the answers.  If no valid geometries remain, return `nothing`.
+"""
 spatialtree(geometries) = spatialtree(Planar(), geometries)
 function spatialtree(manifold::Manifold, geometries)
     items = geometries isa AbstractVector ? geometries : collect(geometries)

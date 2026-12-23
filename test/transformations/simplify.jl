@@ -1,5 +1,5 @@
 using Test
-import GeoJSON, JLD2
+import GeoJSON, JSON3
 import GeometryOps as GO
 import GeoInterface as GI
 import LibGEOS as LG
@@ -32,7 +32,7 @@ end
         @test GI.npoint(result) == 3
     end
 
-    poly_coords = JLD2.jldopen(joinpath(datadir, "complex_polygons.jld2"))["verts"][1:4]
+    poly_coords = JSON3.read(read(joinpath(datadir, "complex_polygons.json"), String), Vector{Vector{Vector{Vector{Float64}}}})
     for c in poly_coords
         npoints = length(c[1])
         poly = LG.Polygon(c)

@@ -18,11 +18,9 @@ end
 
 # Utils
 @safetestset "Utils" begin include("utils/utils.jl") end
-@safetestset "LoopStateMachine" begin include("utils/LoopStateMachine.jl") end
 @safetestset "SpatialTreeInterface" begin include("utils/SpatialTreeInterface.jl") end
 @safetestset "FlexibleRTrees" begin include("utils/FlexibleRTrees.jl") end
 @safetestset "UnitSpherical" begin include("utils/unitspherical.jl") end
-@safetestset "RobustCrossProduct" begin include("utils/robustcrossproduct.jl") end
 # Methods
 @safetestset "Angles" begin include("methods/angles.jl") end
 @safetestset "Area without Proj" begin include("methods/area_no_proj.jl") end
@@ -47,6 +45,9 @@ end
 @safetestset "Intersection Point" begin include("methods/clipping/intersection_points.jl") end
 @safetestset "Polygon Clipping" begin include("methods/clipping/polygon_clipping.jl") end
 @safetestset "Sutherland-Hodgman" begin include("methods/clipping/sutherland_hodgman.jl") end
+@safetestset "Clipping manifold passthrough" begin include("methods/clipping/manifold_passthrough.jl") end
+@safetestset "Shared-boundary enclave" begin include("methods/clipping/shared_boundary_enclave.jl") end
+@safetestset "Spherical Foster-Hormann" begin include("methods/clipping/spherical_foster_hormann.jl") end
 @safetestset "OverlayNG noding" begin include("methods/clipping/overlayng/noding.jl") end
 @safetestset "OverlayNG graph" begin include("methods/clipping/overlayng/overlay_graph.jl") end
 @safetestset "OverlayNG engine" begin include("methods/clipping/overlayng/overlay_ng.jl") end

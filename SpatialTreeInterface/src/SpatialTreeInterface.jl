@@ -1,15 +1,39 @@
+"""
+    SpatialTreeInterface
+
+A minimal interface for spatial tree types (R-trees, STR-trees, natural
+indices, flat lists, ...), plus the two traversals most spatial algorithms
+need: a single-tree [`depth_first_search`](@ref) and a
+[`dual_depth_first_search`](@ref) that walks two trees in tandem.
+
+A type implements the interface by defining [`isspatialtree`](@ref),
+[`isleaf`](@ref), [`getchild`](@ref), [`nchild`](@ref) and
+[`child_indices_extents`](@ref); see the README for the full contract.
+
+The [`LoopStateMachine`](@ref) submodule provides `Action` and `@controlflow`,
+which let a callback passed to a traversal `continue`, `break` or return out
+of the loop it is called from.
+"""
 module SpatialTreeInterface
 
-import ..LoopStateMachine: @controlflow
+include("LoopStateMachine.jl")
+using .LoopStateMachine: @controlflow, Action
 
 import Extents
 import GeoInterface as GI
-import AbstractTrees
 
-# public isspatialtree, isleaf, getchild, nchild, child_indices_extents, node_extent, node_extent_is_expensive
 export query
 export FlatNoTree
 export spatialtree
+
+@static if VERSION >= v"1.11"
+    eval(Meta.parse("""
+    public isspatialtree, isleaf, getchild, nchild, child_indices_extents,
+        node_extent, node_extent_is_expensive, split_weight, subtree_indices,
+        depth_first_search, dual_depth_first_search, sanitize_predicate,
+        LoopStateMachine
+    """))
+end
 
 # The spatial tree interface and its implementations are defined here.
 include("interface.jl")
@@ -27,16 +51,16 @@ include("dual_depth_first_search.jl")
 
 
 """
-    spatialtree([manifold::Manifold], geometries)
+    spatialtree([manifold], geometries)
 
-Build a default packed STR RTree from an iterable of geometries, over their
-extents on `manifold` (`Planar()` if not given).
+Build a spatial tree over an iterable of geometries.
 
-`missing` and `nothing` entries are skipped, as are empty geometries.  Queries
-return indices into `geometries` regardless, so the skipped entries do not
-shift the answers.  If no valid geometries remain, return `nothing`.
+SpatialTreeInterface defines no methods for this function; it exists so that
+packages which provide trees (GeometryOps.jl, for example) can all extend one
+shared entry point, and code written against the interface can build a tree
+without naming a concrete tree type.
 """
-spatialtree() = nothing
+function spatialtree end
 
 
 """
@@ -62,6 +86,7 @@ convert a geometry to its own kind of extent.
 """
 sanitize_predicate(tree, pred) = sanitize_predicate(pred)
 
+
 """
     sanitize_predicate(pred)
 
@@ -77,7 +102,11 @@ Users and developers may overload this function to provide custom behaviour when
 """
 sanitize_predicate(pred) = sanitize_predicate(GI.trait(pred), pred)
 sanitize_predicate(::Nothing, pred) = pred
-sanitize_predicate(::GI.AbstractTrait, pred) = sanitize_predicate(GI.extent(pred))
+function sanitize_predicate(::GI.AbstractTrait, pred)
+    ext = GI.extent(pred)
+    isnothing(ext) && throw(ArgumentError("no extent found on $(typeof(pred)); cannot query a tree with it"))
+    return sanitize_predicate(ext)
+end
 sanitize_predicate(pred::Extents.Extent) = Base.Fix1(Extents.intersects, pred)
 
 
