@@ -45,7 +45,7 @@ module Predicates
         c_t1 = GI.x(a) * GI.y(b)
         c_t2 = GI.y(a) * GI.x(b)
         c_val = if isapprox(c_t1, c_t2)
-            0
+            zero(c_t1)  # same type as `sign`, so the result is type-stable
         else
             sign(c_t1 - c_t2)
         end
