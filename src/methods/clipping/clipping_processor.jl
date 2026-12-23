@@ -1111,6 +1111,16 @@ _fh_as_ring(::Type{P}, ring, ::Type{T}) where {P, T} =
 _fh_as_poly(::Type{P}, poly, ::Type{T}) where {P, T} =
     GI.Polygon([_fh_as_ring(P, GI.getring(poly, i), T) for i in 1:GI.nring(poly)])
 
+#-- The components of a multipolygon as the tracer's concrete `Vector` of polygons, built by
+#-- index for the same reason: a comprehension over an `SVector` of polygons is a `SizedVector`.
+function _fh_as_polys(::Type{P}, multipoly, ::Type{T}) where {P, T}
+    polys = Vector{_get_poly_type(T, P)}(undef, GI.npolygon(multipoly))
+    for i in eachindex(polys)
+        polys[i] = _fh_as_poly(P, GI.getpolygon(multipoly, i), T)
+    end
+    return polys
+end
+
 #-- for the callers that know the point type but do not carry `T`
 _fh_float_type(::Type{<:Tuple{T, T}}) where {T} = T
 _fh_float_type(::Type{<:UnitSpherical.UnitSphericalPoint{T}}) where {T} = T

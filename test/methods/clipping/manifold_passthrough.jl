@@ -231,3 +231,65 @@ end
         @test GI.nhole(only(pieces)) == 1
     end
 end
+
+# The same holds for the lists of components: a multipolygon over an `SVector` of polygons
+# must be rebuilt into `Vector` storage before `UnionIntersectingPolygons` and
+# `DiffIntersectingPolygons` (the default `fix_multipoly`) and the multipolygon clips
+# hand it to the tracer. Each case is compared with the same geometry backed by `Vector`s.
+function static_passthrough_multipolygon(polys)
+    GI.MultiPolygon(SVector((static_passthrough_polygon(rings) for rings in polys)...))
+end
+function vector_passthrough_multipolygon(polys)
+    GI.MultiPolygon([GI.Polygon([GI.LinearRing(points) for points in rings]) for rings in polys])
+end
+
+@testset "Static multipolygon storage" begin
+    for (m, point) in ((GO.Planar(), identity), (GO.Spherical(radius=1.0), identity),
+                      (GO.Spherical(radius=1.0), GO.UnitSphereFromGeographic()))
+        box(x1, y1, x2, y2) = point.([(x1,y1), (x2,y1), (x2,y2), (x1,y2), (x1,y1)])
+        # (components of a, components of b); a's first two components overlap
+        a_components = [[box(0.,0.,2.,2.)], [box(1.,1.,3.,3.)], [box(10.,0.,12.,2.), box(10.5,0.5,11.,1.)]]
+        b_components = [[box(1.5,0.5,2.5,1.5)], [box(5.,5.,6.,6.)]]
+        for (a_comp, b_comp) in ((a_components, b_components), (a_components, [b_components[1]]),
+                                 (a_components[1:1], b_components))
+            static_a, static_b = static_passthrough_multipolygon(a_comp), static_passthrough_multipolygon(b_comp)
+            vector_a, vector_b = vector_passthrough_multipolygon(a_comp), vector_passthrough_multipolygon(b_comp)
+            static_poly, vector_poly = static_passthrough_polygon(b_comp[1]), GI.Polygon([GI.LinearRing(r) for r in b_comp[1]])
+            for op in (GO.intersection, GO.union, GO.difference)
+                for (sa, sb, va, vb) in ((static_a, static_b, vector_a, vector_b),
+                                         (static_a, static_poly, vector_a, vector_poly),
+                                         (static_poly, static_b, vector_poly, vector_b))
+                    reference = op(m, va, vb; target = GI.PolygonTrait())
+                    result = op(m, sa, sb; target = GI.PolygonTrait())
+                    @test length(result) == length(reference)
+                    @test passthrough_area(m, result) ≈ passthrough_area(m, reference)
+                    multi_reference = op(m, va, vb; target = GI.MultiPolygonTrait())
+                    multi_result = op(m, sa, sb; target = GI.MultiPolygonTrait())
+                    @test GI.npolygon(multi_result) == GI.npolygon(multi_reference)
+                    @test GO.area(m, multi_result) ≈ GO.area(m, multi_reference)
+                    @test GI.getgeom(multi_result) isa Vector
+                end
+            end
+        end
+        for correction in (GO.UnionIntersectingPolygons(m), GO.DiffIntersectingPolygons(m))
+            reference = correction(vector_passthrough_multipolygon(a_components))
+            result = correction(static_passthrough_multipolygon(a_components))
+            @test GI.getgeom(result) isa Vector
+            @test GI.npolygon(result) == GI.npolygon(reference)
+            @test GO.area(m, result) ≈ GO.area(m, reference)
+        end
+        # With no correction applied, an empty static multipolygon's components are returned as is
+        static_b = static_passthrough_multipolygon(b_components)
+        no_components = SVector{0, typeof(static_passthrough_polygon(first(b_components)))}()
+        empty_static = GI.MultiPolygon{false, false, typeof(no_components), Nothing, Nothing}(no_components, nothing, nothing)
+        union_with_empty = GO.union(m, empty_static, static_b; target = GI.MultiPolygonTrait(), fix_multipoly = nothing)
+        @test GI.npolygon(union_with_empty) == 2
+        @test GO.area(m, union_with_empty) ≈ GO.area(m, static_b)
+        difference_from_empty = GO.difference(m, static_b, empty_static; target = GI.MultiPolygonTrait(), fix_multipoly = nothing)
+        @test GI.npolygon(difference_from_empty) == 2
+        @test GO.area(m, difference_from_empty) ≈ GO.area(m, static_b)
+        # the two overlapping components merge (union) or become disjoint pieces (diff)
+        @test GI.npolygon(GO.UnionIntersectingPolygons(m)(static_passthrough_multipolygon(a_components))) == 2
+        @test GI.npolygon(GO.DiffIntersectingPolygons(m)(static_passthrough_multipolygon(a_components))) == 3
+    end
+end
