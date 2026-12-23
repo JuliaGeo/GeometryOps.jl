@@ -77,20 +77,37 @@ reference (and because GeometryOps' own source code links to them).
 
 ### UnitSpherical
 
+`GeometryOps.UnitSpherical` adds the orientation predicates, arc intersection and arc
+extents on top of the UnitSphericalGeometryCore sublibrary, whose API it re-exports.
+
 ```@autodocs
 Modules = [GeometryOps.UnitSpherical]
+```
+
+### UnitSphericalGeometryCore
+
+The unit-spherical point and cap types, geographic transformations, `slerp` and bounding
+caps live in the UnitSphericalGeometryCore sublibrary of this repository, which
+GeometryOps depends on.
+
+```@autodocs
+Modules = [Main.UnitSphericalGeometryCore]
 ```
 
 ### RobustCrossProduct
 
 ```@autodocs
-Modules = [GeometryOps.UnitSpherical.RobustCrossProduct]
+Modules = [Main.UnitSphericalGeometryCore.RobustCrossProduct]
 ```
 
 ### SpatialTreeInterface
 
+The spatial tree interface and its traversals live in the SpatialTreeInterface
+sublibrary of this repository, which GeometryOps depends on and re-exposes as
+`GeometryOps.SpatialTreeInterface`.
+
 ```@autodocs
-Modules = [GeometryOps.SpatialTreeInterface]
+Modules = [SpatialTreeInterface]
 ```
 
 ### FlexibleRTrees
@@ -107,6 +124,9 @@ Modules = [GeometryOps.NaturalIndexing]
 
 ### LoopStateMachine
 
+`LoopStateMachine` is a submodule of SpatialTreeInterface, available as
+`GeometryOps.LoopStateMachine`.
+
 ```@autodocs
-Modules = [GeometryOps.LoopStateMachine]
+Modules = [SpatialTreeInterface.LoopStateMachine]
 ```
