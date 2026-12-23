@@ -1,7 +1,7 @@
 using Test
-using GeometryOps
-using GeometryOps.UnitSpherical
-using GeometryOps.UnitSpherical.RobustCrossProduct
+
+using UnitSphericalGeometryCore
+using UnitSphericalGeometryCore.RobustCrossProduct
 using StaticArrays
 using LinearAlgebra
 using Random
@@ -472,25 +472,28 @@ end
 #
 # The S2 sign oracle is `s2pred::Sign(a, b, c)`, i.e. the sign of the 3x3
 # determinant of (a, b, c) with symbolic-perturbation fallback. We replace it
-# with `bigsign`: the sign of that determinant computed in BigFloat at 1024-bit
-# precision. BigFloat isn't literally exact, but at 1024 bits it is vastly
-# more precise than Float64 and, crucially, is *not* `robust_cross_product`
-# or any predicate that wraps it. When `bigsign` returns 0, the case is
-# genuinely a symbolic one that BigFloat can't resolve; we skip the oracle
-# assertion in that iteration per the brief.
+# with `bigsign`: the sign of that determinant computed in BigFloat at 4096-bit
+# precision. At that precision every intermediate of the determinant of
+# Float64 inputs is exact (each Float64 spans at most 2098 binary digits, a
+# triple product at most 3222 + 159), so `bigsign` is an exact sign oracle and,
+# crucially, is *not* `robust_cross_product` or any predicate that wraps it.
+# When `bigsign` returns 0, the determinant is exactly zero (e.g. `b == -a`),
+# i.e. the case is genuinely a symbolic one; we skip the oracle assertion in
+# that iteration per the brief.
 #
-# Precision note: at the default 256 bits, the RobustCrossProdError loop
-# hit ~28 residual bigsign failures (a/b near-antipodal cases where the
-# determinant is mathematically zero but rounds to a definite sign in 256-bit
-# cross-multiplications). Bumping to 1024 bits makes the oracle strong enough
-# that `det(a, -a, c)` for Float64-derived inputs resolves to exactly 0 via
-# cancellation, eliminating those oracle-precision-artifact failures.
+# Precision note: a lower precision is not enough. At 256 bits the
+# RobustCrossProdError loop hit ~28 oracle failures, and at 1024 bits it still
+# hit a few for some RNG streams (for example `a` and `b == -a` with
+# components spanning 1e-199 to 1): the three terms of the determinant are
+# rounded differently, so `det(a, -a, c)` came out as a tiny nonzero value
+# with a random sign instead of exactly 0. Which streams hit such an input
+# depends on the Julia version, which is why this only failed on Julia 1.10.
 
-# Independent sign oracle. Computes det(a, b, c) in BigFloat at 1024-bit
-# precision and returns its sign (+1, -1, or 0). Never calls
+# Independent sign oracle. Computes det(a, b, c) exactly in BigFloat (4096 bits)
+# and returns its sign (+1, -1, or 0). Never calls
 # `robust_cross_product`.
 function bigsign(a, b, c)
-    setprecision(BigFloat, 1024) do
+    setprecision(BigFloat, 4096) do
         ab = (BigFloat(a[1]), BigFloat(a[2]), BigFloat(a[3]))
         bb = (BigFloat(b[1]), BigFloat(b[2]), BigFloat(b[3]))
         cb = (BigFloat(c[1]), BigFloat(c[2]), BigFloat(c[3]))
@@ -850,11 +853,10 @@ end
         #   - src/utils/UnitSpherical/robustcrossproduct/utils.jl:102
         #     (scale BigFloats before Float64 cast in normalizableFromExact)
         #
-        # Under seed 0x5e4f5c4d this now reaches zero after also bumping
-        # the `bigsign` BigFloat oracle to 1024 bits (see helper above);
-        # at the default 256 bits, ~28 near-antipodal cases still hit
-        # BigFloat-precision artifacts even with the cross-product bugs
-        # fixed.
+        # This reaches zero once the `bigsign` BigFloat oracle is exact
+        # (4096 bits, see helper above); with a lower-precision oracle,
+        # near-antipodal cases hit BigFloat-precision artifacts even with
+        # the cross-product bugs fixed.
         @test failures[] == 0
         # Always print the count for diagnostics, whether passing or
         # failing — keeps the number a visible, tracked quantity.

@@ -307,11 +307,11 @@ end
         L = GO.IndexedPointInAreaLocator{typeof(m), typeof(exact)}
         R = GO._edge_ring_type(m, exact, eltype(pts))
         @test isconcretetype(R)
-        LocRef = GO._EdgeRingLocRef{typeof(m), typeof(exact)}
-        @test fieldtype(R, :locator) == LocRef
-        ring = R(Int32(1), Int32(1), pts, Int32[], false,
+        @test fieldtype(R, :locator) == Base.RefValue{Union{Nothing, L}}
+        ring = R(1, 1, pts, Int32[], false,
                  ntuple(_ -> 0.0, GO._bbox_len(eltype(pts))),
-                 Base.RefValue{Int32}(Int32(0)), Int32[], LocRef(nothing))
+                 Base.RefValue{Int32}(Int32(0)), Int32[],
+                 GO._EdgeRingLocRef{typeof(m), typeof(exact)}(nothing))
         ctx = (; m, exact)
         @test ring.locator[] === nothing
         # Start on the boundary so the caller must be able to continue probing.
