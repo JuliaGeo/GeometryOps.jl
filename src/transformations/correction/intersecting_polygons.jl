@@ -55,7 +55,7 @@ application_level(::UnionIntersectingPolygons) = GI.MultiPolygonTrait
 function (correction::UnionIntersectingPolygons{A, T})(::GI.MultiPolygonTrait, multipoly) where {A, T}
     alg = correction.algorithm
     P = _fh_out_point_type(alg.manifold, multipoly, T)
-    union_multipoly = _fh_multipolygon(_get_poly_type(T, P)[_fh_as_poly(P, poly, T) for poly in GI.getpolygon(multipoly)]; crs = GI.crs(multipoly))
+    union_multipoly = _fh_multipolygon(_fh_as_polys(P, multipoly, T); crs = GI.crs(multipoly))
     n_polys = GI.npolygon(multipoly)
     if n_polys > 1
         keep_idx = trues(n_polys)  # keep track of sub-polygons to remove
@@ -107,7 +107,7 @@ application_level(::DiffIntersectingPolygons) = GI.MultiPolygonTrait
 function (correction::DiffIntersectingPolygons{A, T})(::GI.MultiPolygonTrait, multipoly) where {A, T}
     alg = correction.algorithm
     P = _fh_out_point_type(alg.manifold, multipoly, T)
-    diff_multipoly = _fh_multipolygon(_get_poly_type(T, P)[_fh_as_poly(P, poly, T) for poly in GI.getpolygon(multipoly)]; crs = GI.crs(multipoly))
+    diff_multipoly = _fh_multipolygon(_fh_as_polys(P, multipoly, T); crs = GI.crs(multipoly))
     n_starting_polys = GI.npolygon(multipoly)
     n_polys = n_starting_polys
     if n_polys > 1
