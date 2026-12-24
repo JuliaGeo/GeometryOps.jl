@@ -487,3 +487,43 @@ SpatialTreeInterface.subtree_indices(n::ForwardingNode) = subtree_indices(n.node
         test_verb_laws(wrapped; exact_leaves = false)
     end
 end
+
+# A tree whose extents live in a shifted coordinate system, so that a geometry's own
+# `GI.extent` is not comparable to them: it overloads `sanitize_predicate(tree, pred)`
+# to put a queried geometry's extent in the tree's coordinates.
+struct ShiftedTree{T}
+    flat::T
+    shift::Float64
+end
+SpatialTreeInterface.isspatialtree(::Type{<: ShiftedTree}) = true
+SpatialTreeInterface.isleaf(::ShiftedTree) = true
+SpatialTreeInterface.child_indices_extents(tree::ShiftedTree) = child_indices_extents(tree.flat)
+SpatialTreeInterface.node_extent(tree::ShiftedTree) = node_extent(tree.flat)
+SpatialTreeInterface.sanitize_predicate(::ShiftedTree, ext::Extents.Extent) = SpatialTreeInterface.sanitize_predicate(ext)
+function SpatialTreeInterface.sanitize_predicate(tree::ShiftedTree, geom)
+    GI.trait(geom) isa GI.AbstractGeometryTrait || return SpatialTreeInterface.sanitize_predicate(geom)
+    ext = GI.extent(geom)
+    shifted = Extents.Extent(X = ext.X .+ tree.shift, Y = ext.Y)
+    return SpatialTreeInterface.sanitize_predicate(shifted)
+end
+
+@testset "sanitize_predicate(tree, pred): a tree chooses how a query is converted" begin
+    points = [(1.0, 1.0), (5.0, 5.0), (9.0, 9.0)]
+    extents = [Extents.Extent(X = (x + 100, x + 100), Y = (y, y)) for (x, y) in points]
+    flat = FlatNoTree(extents)
+    tree = ShiftedTree(flat, 100.0)
+
+    # a geometry is converted through the tree's own hook ...
+    @test query(tree, GI.Point(5.0, 5.0)) == [2]
+    @test query(tree, GI.LineString([(0.0, 0.0), (6.0, 6.0)])) == [1, 2]
+    # ... whereas the default hook, which takes the geometry's `GI.extent`, finds nothing here
+    @test isempty(query(flat, GI.Point(5.0, 5.0)))
+
+    # extents and predicate functions are not converted
+    @test query(tree, Extents.Extent(X = (104.0, 106.0), Y = (4.0, 6.0))) == [2]
+    @test query(tree, Base.Fix1(Extents.intersects, Extents.Extent(X = (108.0, 110.0), Y = (8.0, 10.0)))) == [3]
+
+    # a tree without its own hook gets the single-argument behaviour
+    @test SpatialTreeInterface.sanitize_predicate(flat, GI.Point(1.0, 1.0)) isa Base.Fix1
+    @test query(FlatNoTree([Extents.Extent(X = (1.0, 1.0), Y = (1.0, 1.0))]), GI.Point(1.0, 1.0)) == [1]
+end

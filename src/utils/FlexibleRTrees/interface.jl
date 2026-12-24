@@ -2,7 +2,7 @@
 
 using ..SpatialTreeInterface
 import ..SpatialTreeInterface: spatialtree, isspatialtree, isleaf, nchild, getchild,
-    child_indices_extents, split_weight, subtree_indices
+    child_indices_extents, split_weight, subtree_indices, sanitize_predicate
 
 """
     RTreeNode{T, E}
@@ -87,6 +87,17 @@ subtree_indices(tree::RTree) = tree.indices
 # ## Queries
 # `SpatialTreeInterface.query(tree, extent_or_geom_or_predicate)` works on an
 # `RTree` as it does on every other tree; there is no `RTree`-specific query.
+# The one thing an `RTree` adds is the manifold: a geometry is queried by its
+# extent on the tree's manifold, so a lon/lat `GI.extent` is never compared
+# against a spherical tree's unit-sphere extents.
+sanitize_predicate(tree::RTree, pred) = _sanitize_predicate(tree.manifold, GI.trait(pred), pred)
+sanitize_predicate(tree::RTree, pred::Extents.Extent) = sanitize_predicate(pred)
+_sanitize_predicate(m, ::Nothing, pred) = sanitize_predicate(pred)
+function _sanitize_predicate(m, ::GI.AbstractTrait, geom)
+    ext = Extents.extent(m, geom)
+    isnothing(ext) && throw(ArgumentError("no extent found on $(typeof(geom)); cannot query a tree with it"))
+    return sanitize_predicate(ext)
+end
 
 """
     spatialtree([manifold::Manifold], geometries)
