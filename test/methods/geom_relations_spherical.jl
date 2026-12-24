@@ -407,3 +407,31 @@ is RelateNG on the same manifold. =#
         end
     end
 end
+
+# StaticArrays-backed rings (and a CW winding, which `_orient_ring` flips with a
+# lazy reversed view) must give the same answers as plain `Vector` rings on the
+# relate and overlay paths, not just the extent path.
+@testset "StaticArrays-backed rings" begin
+    import StaticArrays: SVector, MVector
+    ring_a = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]
+    ring_b = [(5.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0), (5.0, 5.0)]
+    poly(r, wrap) = GI.Polygon([GI.LinearRing(wrap(r))])
+    m = Spherical()
+    ref_a, ref_b = poly(ring_a, identity), poly(ring_b, identity)
+    ref_intersects = GO.intersects(m, ref_a, ref_b)
+    ref_within = GO.within(m, ref_a, ref_b)
+    ref_area = GO.area(m, only(GO.intersection(m, ref_a, ref_b; target = GI.PolygonTrait())))
+    for wrap in (SVector{5}, MVector{5}), rev in (false, true)
+        a = poly(rev ? reverse(ring_a) : ring_a, wrap)
+        b = poly(ring_b, wrap)
+        @test GO.intersects(m, a, b) == ref_intersects
+        @test GO.within(m, a, b) == ref_within
+        @test GO.area(m, only(GO.intersection(m, a, b; target = GI.PolygonTrait()))) ≈ ref_area
+    end
+    # `CrossingEdgeSplit` deletes from / splits the ring's vertex list
+    bowtie = [(-10.0, -10.0), (10.0, 10.0), (10.0, -10.0), (-10.0, 10.0), (-10.0, -10.0)]
+    ref = GO.CrossingEdgeSplit()(poly(bowtie, identity))
+    got = GO.CrossingEdgeSplit()(poly(bowtie, SVector{5}))
+    @test GI.nring(got) == GI.nring(ref)
+    @test GO.area(m, got) ≈ GO.area(m, ref)
+end
