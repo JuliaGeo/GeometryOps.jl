@@ -1,5 +1,6 @@
 # SpatialTreeInterface.jl
 
+[Documentation](https://juliageo.org/GeometryOps.jl/dev/interfaces/spatial_tree_interface) | [API reference](https://juliageo.org/GeometryOps.jl/dev/api#SpatialTreeInterface)
 
 A simple interface for spatial tree types, and the traversals that run over them.
 

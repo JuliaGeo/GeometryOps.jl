@@ -1,5 +1,7 @@
 # UnitSphericalGeometryCore.jl
 
+[API reference](https://juliageo.org/GeometryOps.jl/dev/api#UnitSphericalGeometryCore) | [Manifolds in GeometryOps](https://juliageo.org/GeometryOps.jl/dev/explanations/manifolds)
+
 The essential types for geometry on the unit sphere, with as few dependencies as possible
 (GeoInterface, Extents, CoordinateTransformations, StaticArrays and GeoFormatTypes).
 

@@ -19,6 +19,8 @@ Functionally, it's similar to `map` in the way you apply it to geometries - exce
 
 `apply` is unlike `map` in that it returns reconstructed geometries, instead of the raw output of the function.  If you want a purely map-like behaviour, like calculating the length of each linestring in your feature collection, then call  `GO.flatten(f, trait, geom)`, which will decompose each geometry to the given `trait` and apply `f` to it, returning the decomposition as a flattened vector.
 
+The function you pass can also be wrapped in an [applicator](../source/src/types/applicators.md), like `WithXY` or `WithTrait`, to change what it gets called with.
+
 ### `applyreduce`
 
 `applyreduce` is like the previous `map`-based approach that we mentioned, except that it `reduce`s the result of `f` by `op`.  Note that `applyreduce` does not guarantee associativity, so it's best to have `typeof(init) == returntype(op)`.

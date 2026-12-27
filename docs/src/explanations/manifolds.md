@@ -46,6 +46,8 @@ Passing `Planar()` explicitly always computes in native coordinate units.  A map
 
 Algorithms define what operation is performed on the geometry; however, the choice of algorithm can also depend on the manifold.  L'Huilier's algorithm for the area of a polygon is not applicable to the plane, but is applicable to either the sphere or ellipsoid, for example.
 
+See [Algorithms and manifolds](../interfaces/algorithms_and_manifolds.md) for how the two fit together, and how other packages can use them.
+
 ## Extents and spatial indexing
 
 The manifold also changes what a bounding box is.  On `Planar()`, the extent of a geometry
