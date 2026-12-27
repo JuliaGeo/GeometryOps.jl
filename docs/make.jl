@@ -134,6 +134,22 @@ withenv("JULIA_DEBUG" => "Literate") do # allow Literate debug output to escape 
     # TODO: We should probably fix the above in `process_literate_recursive!`.
 end
 
+# The SpatialTreeInterface page is that package's README, so that there is only one copy to maintain.
+let readme = joinpath(dirname(@__DIR__), "SpatialTreeInterface", "README.md")
+    # Drop the README's line of links to the docs, since this page is what it links to.
+    text = replace(read(readme, String), r"^\[Documentation\]\(.*\n\n"m => "")
+    write(joinpath(@__DIR__, "src", "interfaces", "spatial_tree_interface.md"), """
+    ```@meta
+    EditURL = "../../../SpatialTreeInterface/README.md"
+    ```
+
+    $(text)
+    ## Reference
+
+    See the [API reference](../api.md#SpatialTreeInterface) for the docstrings of all of these functions.
+    """)
+end
+
 # Now that the Literate stuff is done, we also download the call notes from HackMD:
 # download("https://hackmd.io/kpIqAR8YRJOZQDJjUKVAUQ/download", joinpath(@__DIR__, "src", "call_notes.md"))
 # This is a bit unreliable especially at high volumes of traffic, so we don't call this for now.
@@ -167,6 +183,11 @@ makedocs(;
                 # "When you should use LibGEOS or ArchGDAL" => "explanations/notgeometryops.md", # TODO write this
             ],
             "Developer docs" => "explanations/devdocs.md",
+        ],
+        "Interfaces" => [
+            "Spatial trees" => "interfaces/spatial_tree_interface.md",
+            "Algorithms and manifolds" => "interfaces/algorithms_and_manifolds.md",
+            "Geometry corrections" => "interfaces/geometry_corrections.md",
         ],
         "Source code" => literate_pages,
     ],

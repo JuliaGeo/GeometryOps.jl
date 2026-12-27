@@ -8,7 +8,37 @@ CollapsedDocStrings = true
 Applicators are functor structs that wrap a function and a target object.  They are used to
 implement the `apply` interface, and are also used to dispatch to the correct method of `_maptasks`.
 
-The basic functor struct is `ApplyToGeom`, which just applies a function to a geometry.
+## Applicators to use with `apply`
+
+You can wrap the function you pass to [`apply`](@ref) in one of these, to change what it gets called with:
+
+- `WithXY(f)`, `WithXYZ(f)`, `WithXYM(f)` and `WithXYZM(f)` call `f` with the coordinates of each point,
+  as in `f(x, y)`, instead of with the point itself.  `f` defaults to `tuple`.
+- [`WithTrait(f)`](@ref WithTrait) calls `f(trait, geom)` instead of `f(geom)`.
+
+For example, `WithXY()` keeps only the `x` and `y` of each point, which is all that `forcexy` does:
+
+```@example applicators
+import GeometryOps as GO, GeoInterface as GI
+
+line = GI.LineString([(1.0, 2.0, 3.0), (4.0, 5.0, 6.0)])
+
+GO.apply(GO.WithXY(), GI.PointTrait(), line)
+```
+
+and with a function, it can transform them:
+
+```@example applicators
+GO.apply(GO.WithXY((x, y) -> (y, x)), GI.PointTrait(), line)
+```
+
+```@docs; canonical=false
+WithTrait
+```
+
+## Internal applicators
+
+`apply` uses these itself, to walk down through nested geometries.  The basic functor struct is `ApplyToGeom`, which just applies a function to a geometry.
 
 ```@docs; canonical=false
 Applicator

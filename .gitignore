@@ -2,6 +2,7 @@
 
 /docs/build/
 /docs/src/source/
+/docs/src/interfaces/spatial_tree_interface.md
 .vscode/
 .claude/
 .DS_Store
