@@ -82,11 +82,18 @@ end
     tri = GI.Polygon([[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (0.0, 0.0)]])
 
     planar = GO.IndexedPointInAreaLocator(Planar(), tri; exact = True())
-    @test fieldtype(typeof(planar), :index) == Union{Nothing, GO._PIAIndex}
+    # the locator type is fixed by the manifold and the `exact` flag alone,
+    # so containers of locators (the point locator's per-element cache,
+    # OverlayNG's lazy locator slots) have a concrete element type
+    @test typeof(planar) === GO.IndexedPointInAreaLocator{typeof(Planar()), typeof(True())}
+    @test isconcretetype(typeof(planar))
+    @test planar.index isa GO._PIAIndex
     @test @inferred(GO.locate(planar, (1.0, 1.0))) == GO.LOC_INTERIOR
 
     spherical = GO.IndexedPointInAreaLocator(Spherical(), tri; exact = True())
-    @test fieldtype(typeof(spherical), :index) == Union{Nothing, GO._SphPIAIndex}
+    @test typeof(spherical) === GO.IndexedPointInAreaLocator{typeof(Spherical()), typeof(True())}
+    @test isconcretetype(typeof(spherical))
+    @test spherical.index isa GO._SphPIAIndex
     q = GO._to_kernel_point(Spherical(), GI.Point(1.0, 1.0))
     @test @inferred(GO.locate(spherical, q)) == GO.LOC_INTERIOR
 end

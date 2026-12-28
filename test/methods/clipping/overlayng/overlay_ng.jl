@@ -305,6 +305,8 @@ end
     for m in (Planar(), Spherical()), exact in (GO.False(), GO.True())
         pts = m isa Planar ? lonlat : GO._ring_usp(GI.LinearRing(lonlat))
         L = GO.IndexedPointInAreaLocator{typeof(m), typeof(exact)}
+        #-- the locator the slot holds is a concrete type, not only the slot
+        @test isconcretetype(L)
         R = GO._edge_ring_type(m, exact, eltype(pts))
         @test isconcretetype(R)
         @test fieldtype(R, :locator) == Base.RefValue{Union{Nothing, L}}
