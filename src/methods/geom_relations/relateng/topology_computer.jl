@@ -37,22 +37,30 @@ design D2) for `evaluate_nodes!`.
 
 Port of JTS `TopologyComputer`.
 """
-struct TopologyComputer{TP <: TopologyPredicate, M <: Manifold, E, P}
+struct TopologyComputer{TP <: TopologyPredicate, M <: Manifold, E, P,
+        CA <: RelateGeometryCore, CB <: RelateGeometryCore}
     predicate::TP
     #-- the kernel settings the hot per-segment paths read (copied out of
     #-- geom_a so those reads stay statically typed)
     m::M
     exact::E
-    #-- deliberately opaque (abstract) references: the geometries are only
-    #-- consulted per relate call or per node (dimension queries, point
-    #-- location), never in the per-segment hot path — and keeping the input
-    #-- geometry types out of the `TopologyComputer` type keeps the whole
-    #-- edge/node machinery downstream (the edge intersector, its dual-tree
-    #-- traversal closures, every `update_*`/`evaluate_*` method here)
-    #-- compiled once per (manifold, exact, predicate) instead of once per
-    #-- input geometry-type pair
-    geom_a::RelateGeometry
-    geom_b::RelateGeometry
+    #-- the geometry-independent cores of the two inputs: every dimension
+    #-- query, flag and point location below reads these, through concretely
+    #-- typed fields. Their types do not depend on the input geometry types,
+    #-- so the whole edge/node machinery downstream (the edge intersector,
+    #-- its dual-tree traversal closures, every `update_*`/`evaluate_*`
+    #-- method here) is still compiled once per (manifold, exact, predicate)
+    #-- instead of once per input geometry-type pair
+    geom_a::CA
+    geom_b::CB
+    #-- deliberately opaque (abstract) references to the inputs themselves,
+    #-- read in exactly one place: `_node_locator`, when a node has to be
+    #-- located in a geometry whose locator has not been built yet. Building
+    #-- it walks the geometry, so that one call is dispatched at run time —
+    #-- at most once per input per evaluation — and stores the locator in
+    #-- the core, where every later read is static
+    source_a::RelateGeometry
+    source_b::RelateGeometry
     node_sections::Dict{NodeKey{P}, NodeSections{P}}
 end
 
@@ -66,11 +74,8 @@ function TopologyComputer(predicate::TopologyPredicate,
     #-- every segment string / node point produced at ingest (Tuple{Float64,
     #-- Float64} for Planar, UnitSphericalPoint{Float64} for Spherical)
     P = _kernel_point_type(geom_a.m)
-    tc = TopologyComputer(predicate, geom_a.m, geom_a.exact, geom_a, geom_b,
-        Dict{NodeKey{P}, NodeSections{P}}())
-    #-- the dimensions are read off the *arguments*, which are concretely
-    #-- typed here (the `tc` fields are opaque; construction runs once per
-    #-- evaluation, so its geometry queries should stay statically typed)
+    tc = TopologyComputer(predicate, geom_a.m, geom_a.exact, geom_a.core, geom_b.core,
+        geom_a, geom_b, Dict{NodeKey{P}, NodeSections{P}}())
     init_exterior_dims!(tc, get_dimension_real(geom_a), get_dimension_real(geom_b))
     return tc
 end
@@ -118,7 +123,7 @@ function init_exterior_empty!(tc::TopologyComputer, geom_non_empty::Bool)
     if dim_non_empty == DIM_P
         update_dim!(tc, geom_non_empty, LOC_INTERIOR, LOC_EXTERIOR, DIM_P)
     elseif dim_non_empty == DIM_L
-        if has_boundary(get_geometry(tc, geom_non_empty))
+        if has_boundary(_node_locator(tc, geom_non_empty))
             update_dim!(tc, geom_non_empty, LOC_BOUNDARY, LOC_EXTERIOR, DIM_P)
         end
         update_dim!(tc, geom_non_empty, LOC_INTERIOR, LOC_EXTERIOR, DIM_L)
@@ -129,8 +134,20 @@ function init_exterior_empty!(tc::TopologyComputer, geom_non_empty::Bool)
     return nothing
 end
 
-# Port of TopologyComputer.getGeometry (private).
+# Port of TopologyComputer.getGeometry (private): the input's
+# geometry-independent core.
 get_geometry(tc::TopologyComputer, is_a::Bool) = is_a ? tc.geom_a : tc.geom_b
+
+# The point locator of an input. Built on first use, as in Java; when that
+# first use is here rather than in the engine, the geometry is only reachable
+# through the opaque `source_*` reference (see the struct), so `_get_locator`
+# is dispatched at run time. The locator type is known from the core.
+function _node_locator(tc::TopologyComputer, is_a::Bool)
+    core = get_geometry(tc, is_a)
+    loc = core.locator
+    loc === nothing || return loc
+    return _get_locator(is_a ? tc.source_a : tc.source_b)::_locator_type(core)
+end
 
 # Port of TopologyComputer.getDimension.
 get_dimension(tc::TopologyComputer, is_a::Bool) = get_dimension(get_geometry(tc, is_a))
@@ -252,8 +269,8 @@ end
 # NodeKey below).
 function update_node_location!(tc::TopologyComputer, a::NodeSection, b::NodeSection)
     pt = node_pt(a)
-    loc_a = locate_node(tc.geom_a, pt, get_polygonal(a))
-    loc_b = locate_node(tc.geom_b, pt, get_polygonal(b))
+    loc_a = locate_node(tc, GEOM_A, pt, get_polygonal(a))
+    loc_b = locate_node(tc, GEOM_B, pt, get_polygonal(b))
     update_dim!(tc, loc_a, loc_b, DIM_P)
     return nothing
 end
@@ -691,8 +708,8 @@ function evaluate_node!(tc::TopologyComputer, node_sections::NodeSections)
     p = get_coordinate(node_sections)
     node = create_node(_manifold(tc), node_sections; exact = _exact(tc))
     #-- Node must have edges for geom, but may also be in interior of a overlapping GC
-    is_area_interior_a = is_node_in_area(tc.geom_a, p, get_polygonal(node_sections, GEOM_A))
-    is_area_interior_b = is_node_in_area(tc.geom_b, p, get_polygonal(node_sections, GEOM_B))
+    is_area_interior_a = is_node_in_area(tc, GEOM_A, p, get_polygonal(node_sections, GEOM_A))
+    is_area_interior_b = is_node_in_area(tc, GEOM_B, p, get_polygonal(node_sections, GEOM_B))
     finish!(node, is_area_interior_a, is_area_interior_b)
     evaluate_node_edges!(tc, node)
     return nothing
@@ -723,7 +740,7 @@ RelateGeometry.locateNode/isNodeInArea. Here the node may be a symbolic
 proper-crossing key (design D2) with no stored coordinate:
 
 - Vertex keys locate by their exact coordinate, as in Java.
-- Crossing keys on a *polygonal* geometry need no coordinate at all: a
+- Any key on a *polygonal* geometry needs no coordinate at all: a
   node of a Polygon/MultiPolygon lies on its boundary (the same exact
   shortcut as `locate_with_dim`'s isNode branch).
 - Otherwise (lineal geometries and GCs, where another element may cover
@@ -732,21 +749,28 @@ proper-crossing key (design D2) with no stored coordinate:
   rounds it to its floating-point representation for the locator.
 ==========================================================================#
 
-function locate_node(rg::RelateGeometry, key::NodeKey, parent_polygonal)
-    key.is_crossing || return locate_node(rg, key.pt, parent_polygonal)
+function locate_node_with_dim(rg::RelateGeometry, key::NodeKey, parent_polygonal::Integer)
+    key.is_crossing || return locate_node_with_dim(rg, key.pt, parent_polygonal)
+    core = rg.core
     #-- exact shortcut: a node of a polygonal geometry is on its boundary
-    if GI.trait(rg.geom) isa Union{GI.PolygonTrait, GI.MultiPolygonTrait}
-        return LOC_BOUNDARY
-    end
-    return locate_node(rg, _crossing_locate_point(rg.m, key), parent_polygonal)
+    _is_polygonal_node(core) && return _polygonal_node_dimloc(core)
+    return locate_node_with_dim(rg, _crossing_locate_point(core.m, key), parent_polygonal)
 end
 
-function is_node_in_area(rg::RelateGeometry, key::NodeKey, parent_polygonal)
-    key.is_crossing || return is_node_in_area(rg, key.pt, parent_polygonal)
+# The same on the topology computer's side, where the geometry is its core
+# and the locator comes from `_node_locator`.
+function locate_node_with_dim(tc::TopologyComputer, is_a::Bool, key::NodeKey,
+        parent_polygonal::Integer)
+    core = get_geometry(tc, is_a)
     #-- exact shortcut: a node of a polygonal geometry is on its boundary,
-    #-- never in its interior
-    if GI.trait(rg.geom) isa Union{GI.PolygonTrait, GI.MultiPolygonTrait}
-        return false
-    end
-    return is_node_in_area(rg, _crossing_locate_point(rg.m, key), parent_polygonal)
+    #-- never in its interior (and no locator is needed to say so)
+    _is_polygonal_node(core) && return _polygonal_node_dimloc(core)
+    pt = key.is_crossing ? _crossing_locate_point(tc.m, key) : key.pt
+    return locate_node_with_dim(_node_locator(tc, is_a), pt, parent_polygonal)
 end
+
+locate_node(tc::TopologyComputer, is_a::Bool, key::NodeKey, parent_polygonal::Integer) =
+    dimloc_location(locate_node_with_dim(tc, is_a, key, parent_polygonal))
+
+is_node_in_area(tc::TopologyComputer, is_a::Bool, key::NodeKey, parent_polygonal::Integer) =
+    locate_node_with_dim(tc, is_a, key, parent_polygonal) == DL_AREA_INTERIOR

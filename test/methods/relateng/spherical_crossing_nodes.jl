@@ -59,8 +59,8 @@ end
     )
         collection = GI.GeometryCollection([equator, polygon])
         rg = GO.RelateGeometry(m, collection; exact=GO.True())
-        @test GO.locate_node(rg, key, nothing) == GO.LOC_INTERIOR
-        @test GO.is_node_in_area(rg, key, nothing) == covered
+        @test GO.locate_node(rg, key, GO.NO_POLYGONAL) == GO.LOC_INTERIOR
+        @test GO.is_node_in_area(rg, key, GO.NO_POLYGONAL) == covered
         alg = GO.RelateNG(; manifold=m)
         @test GO.relate_predicate(GO.prepare(alg, collection), GO.pred_intersects(), meridian)
     end
@@ -95,7 +95,7 @@ end
             for k in keys
                 sections = GO.NodeSections(k)
                 section = GO.NodeSection(true, GO.DIM_L, Int32(1), Int32(0),
-                    nothing, !k.is_crossing, a, k, b)
+                    GO.NO_POLYGONAL, !k.is_crossing, a, k, b)
                 GO.add_node_section!(sections, section)
                 tc.node_sections[k] = sections
             end

@@ -17,6 +17,14 @@
 ==========================================================================#
 
 """
+    NO_POLYGONAL
+
+The polygonal-element index of a section, segment string or node that is not
+on the boundary of a polygonal element (JTS: a `null` parent polygonal).
+"""
+const NO_POLYGONAL = Int32(0)
+
+"""
     NodeSection{P}
 
 Represents a computed node along with the incident edges on either side of
@@ -33,11 +41,16 @@ Port of JTS `NodeSection`, with one symbolic twist (design D2): the Java
 class stores the node as a `Coordinate`; here `node` is a [`NodeKey`](@ref),
 so proper-crossing nodes never need a constructed coordinate. `v0`/`v1` are
 coordinate tuples of type `P` (or `nothing` for a missing incident edge at a
-line endpoint); `polygonal` is the parent polygonal geometry of an area
-section, or `nothing` if the section is not on a polygon boundary — an
-opaque payload (abstract field type, as in Java): it is only compared by
-identity, so parameterizing on it would re-specialize the node machinery
-per input geometry type for no runtime gain.
+line endpoint).
+
+`polygonal` identifies the parent polygonal element of an area section. JTS
+stores the `Geometry` object and compares it by reference; here it is the
+element's index among the polygonal elements (`Polygon`/`MultiPolygon`) of its
+input geometry, in extraction order — the same numbering
+[`RelatePointLocator`](@ref) gives its per-element slots — or
+`NO_POLYGONAL` (`0`) if the section is not on a polygon boundary. An
+index says everything the reference was used for (is this the element the node
+came from?) and keeps the input geometry type out of the node machinery.
 
 The field order matches the Java constructor argument order
 `(isA, dimension, id, ringId, poly, isNodeAtVertex, v0, nodePt, v1)`.
@@ -50,7 +63,7 @@ struct NodeSection{P}
     dim::Int8
     id::Int32
     ring_id::Int32
-    polygonal::Any
+    polygonal::Int32
     is_node_at_vertex::Bool
     v0::Union{P, Nothing}
     node::NodeKey{P}
@@ -104,8 +117,8 @@ ring_id(ns::NodeSection) = ns.ring_id
 """
     get_polygonal(ns::NodeSection)
 
-Gets the polygon this section is part of.
-Will be `nothing` if section is not on a polygon boundary.
+Gets the index of the polygonal element this section is part of.
+Will be `NO_POLYGONAL` if section is not on a polygon boundary.
 
 Port of NodeSection.getPolygonal.
 """
@@ -262,8 +275,8 @@ end
 """
     get_polygonal(nss::NodeSections, is_a::Bool)
 
-The parent polygonal geometry of the first section of input geometry
-`is_a` that has one, or `nothing`.
+The index of the parent polygonal element of the first section of input
+geometry `is_a` that has one, or `NO_POLYGONAL`.
 
 Port of NodeSections.getPolygonal(boolean isA).
 """
@@ -271,10 +284,10 @@ function get_polygonal(nss::NodeSections, is_a_target::Bool)
     for ns in nss.sections
         if is_a(ns) == is_a_target
             poly = get_polygonal(ns)
-            poly !== nothing && return poly
+            poly != NO_POLYGONAL && return poly
         end
     end
-    return nothing
+    return NO_POLYGONAL
 end
 
 """

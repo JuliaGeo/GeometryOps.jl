@@ -136,7 +136,17 @@ end
         eff = GO.get_effective_points(rgeom)
         @test length(eff) == 1
         @test isconcretetype(eltype(eff))
-        @test GO._tuple_point(only(eff)) == (20.0, 20.0)
+        # kernel points, not point geometries
+        @test eff isa Vector{Tuple{Float64, Float64}}
+        @test only(eff) == (20.0, 20.0)
+        # the traversal form stops as soon as the callback returns `true`
+        seen = Tuple{Float64, Float64}[]
+        mp3 = GI.MultiPoint([(0.0, 0.0), (5.0, 5.0), (9.0, 9.0)])
+        @test GO.foreach_effective_point(relate_geom(mp3)) do pt
+            push!(seen, pt)
+            return length(seen) == 2
+        end
+        @test seen == [(0.0, 0.0), (5.0, 5.0)]
         # For a P-dimension geometry all points are returned unfiltered.
         mp = GI.MultiPoint([(0.0, 0.0), (5.0, 5.0)])
         @test length(GO.get_effective_points(relate_geom(mp))) == 2
@@ -160,11 +170,9 @@ end
         @test shell.dim == GO.DIM_A && hole.dim == GO.DIM_A
         @test shell.id == 1 && hole.id == 1
         @test shell.ring_id == 0 && hole.ring_id == 1
-        # the parent is the RelateGeometry's held geometry — the extent-cached
-        # wrapper of the input, not the input object itself
-        @test shell.parent_polygonal === rgeom.geom && hole.parent_polygonal === rgeom.geom
-        @test GI.trait(shell.parent_polygonal) isa GI.PolygonTrait
-        @test shell.input_geom === rgeom
+        # the parent is the index of the polygonal element the ring belongs
+        # to, in the point locator's element numbering
+        @test shell.parent_polygonal === Int32(1) && hole.parent_polygonal === Int32(1)
         # shell reoriented CW, hole reoriented CCW
         @test shell.pts[1] == (0.0, 0.0) && shell.pts[2] == (0.0, 10.0)
         @test hole.pts[1] == (2.0, 2.0) && hole.pts[2] == (4.0, 2.0)
@@ -182,10 +190,30 @@ end
         @test length(sss) == 2
         @test !sss[1].is_a && !sss[2].is_a
         @test sss[1].id == 1 && sss[2].id == 2
-        # the parent is the MultiPolygon of the RelateGeometry's held
-        # (extent-cached wrapper) tree, shared by both elements' rings
-        @test sss[1].parent_polygonal === rgeom.geom && sss[2].parent_polygonal === rgeom.geom
-        @test GI.trait(sss[1].parent_polygonal) isa GI.MultiPolygonTrait
+        # the parent is the MultiPolygon as a whole — one polygonal element,
+        # shared by the rings of both of its polygons
+        @test sss[1].parent_polygonal === Int32(1) && sss[2].parent_polygonal === Int32(1)
+    end
+
+    @testset "collection parent indices follow locator element order" begin
+        tri(x) = GI.Polygon([[(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 0.0)]])
+        gc = GI.GeometryCollection([
+            GI.LineString([(0.0, 5.0), (1.0, 5.0)]),
+            tri(0.0),
+            GI.GeometryCollection([GI.MultiPolygon([tri(10.0), tri(20.0)]), tri(30.0)]),
+        ])
+        rgeom = relate_geom(gc)
+        sss = GO.extract_segment_strings(rgeom, GO.GEOM_A, nothing)
+        @test [ss.parent_polygonal for ss in sss] ==
+            Int32[GO.NO_POLYGONAL, 1, 2, 2, 3]
+        #-- the locator stores the same elements at the same indices
+        loc = GO._get_locator(rgeom)
+        @test length(loc.polygons) == 3
+        for ss in sss
+            ss.parent_polygonal == GO.NO_POLYGONAL && continue
+            @test GO.locate_on_polygonal(loc, rgeom.geom, ss.pts[1], false,
+                GO.NO_POLYGONAL, Int(ss.parent_polygonal)) == GO.LOC_BOUNDARY
+        end
     end
 
     @testset "extent filter" begin
@@ -215,7 +243,7 @@ end
         ss = only(sss)
         @test ss.dim == GO.DIM_L
         @test ss.ring_id == -1
-        @test ss.parent_polygonal === nothing
+        @test ss.parent_polygonal === GO.NO_POLYGONAL
         @test ss.pts == [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]
         @test !GO.is_closed(ss)
     end
@@ -348,16 +376,15 @@ end
     GO._add_component_coordinates!(pts, GO.Planar(), GI.GeometryCollection([mp, ml]))
     @test (0.0, 0.0) in pts
 
-    #-- _extract_point_elements!: only the Point element of the GC
-    lst = Any[]
-    GO._extract_point_elements!(lst, gc)
-    @test length(lst) == 1
+    #-- effective points: only the Point element of the GC
+    @test GO.get_effective_points(rg) == [(5.0, 5.0)]
 
-    #-- _extract_elements!: classification into points/lines/polygons
-    points = Set{Tuple{Float64, Float64}}(); lines = Any[]; polygons = Any[]
-    GO._extract_elements!(GO.Planar(), points, lines, polygons,
-        GI.GeometryCollection([GI.Point(0.0, 0.0), ml, mpoly]))
-    @test length(points) == 1 && length(lines) == 2 && length(polygons) == 1
+    #-- the locator's element extraction: classification into
+    #-- points/lines/polygons
+    loc = GO._get_locator(GO.RelateGeometry(GO.Planar(),
+        GI.GeometryCollection([GI.Point(0.0, 0.0), ml, mpoly]); exact = GO.True()))
+    @test length(loc.points) == 1 && loc.num_lines == 2 && loc.num_polygons == 1
+    @test length(loc.lines) == 2 && length(loc.polygons) == 1
 end
 
 # Task 13: the manifold-derived point type flows through ingest, so a

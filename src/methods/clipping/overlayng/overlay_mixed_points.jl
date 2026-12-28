@@ -77,7 +77,7 @@ function _mixed_points(m::Manifold, ::Type{T}, geom_point, geom_non_point,
         non_point_dim::Integer, is_covered::Bool, target; exact) where {T}
     _target_needs_dim(target, 0) || return T[]
     locator = _mixed_point_locator(m, geom_non_point, non_point_dim; exact)
-    return _find_points(locator, _point_map(m, T, geom_point), is_covered)
+    return _find_points(locator, geom_non_point, _point_map(m, T, geom_point), is_covered)
 end
 
 # The non-point input's components as `(polys, lines)`, one of which is always
@@ -94,12 +94,18 @@ _mixed_point_locator(m::Manifold, geom, dim::Integer; exact) =
     dim == 2 ? IndexedPointInAreaLocator(m, geom; exact) :
                RelatePointLocator(m, geom; exact)
 
+# A `RelatePointLocator` reads a line's coordinates from the geometry it was
+# built on, which it does not hold; the area locator owns its index.
+_mixed_locate(locator::IndexedPointInAreaLocator, geom, k) = locate(locator, k)
+_mixed_locate(locator::RelatePointLocator, geom, k) = locate(locator, geom, k)
+
 # Port of `findPoints` + `hasLocation` + `createPoints`. The keys of
 # `_PointMap` are kernel points, which is what both locators consume.
-function _find_points(locator, coords::_PointMap{P, T}, is_covered::Bool) where {P, T}
+function _find_points(locator, geom_non_point, coords::_PointMap{P, T},
+        is_covered::Bool) where {P, T}
     out = T[]
     for k in coords.keys
-        is_exterior = locate(locator, k) == LOC_EXTERIOR
+        is_exterior = _mixed_locate(locator, geom_non_point, k) == LOC_EXTERIOR
         (is_covered ? !is_exterior : is_exterior) && push!(out, coords.coords[k])
     end
     return out

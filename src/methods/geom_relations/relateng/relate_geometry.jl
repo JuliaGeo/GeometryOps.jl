@@ -25,6 +25,49 @@
 geom_name(is_a::Bool) = is_a ? "A" : "B"
 
 """
+    RelateGeometryCore{M, E, BR, P, LOC}
+
+The part of a [`RelateGeometry`](@ref) whose type does not depend on the input
+geometry: the cached metadata (dimension analysis, emptiness, the flags
+derived from the geometry's trait), the element-id counter, and the lazily
+created unique points and [`RelatePointLocator`](@ref) (`LOC` is the locator
+type, a function of the manifold, `exact` and the boundary rule).
+
+It exists so that the [`TopologyComputer`](@ref) and the edge and node
+machinery behind it can read all of this through concretely typed fields
+while being compiled once per manifold, not once per pair of input geometry
+types. Everything that walks the geometry itself takes the `RelateGeometry`.
+"""
+mutable struct RelateGeometryCore{M <: Manifold, E, BR <: BoundaryNodeRule, P, LOC}
+    const m::M
+    const exact::E
+    const is_prepared::Bool
+    const boundary_rule::BR
+    const dim::Int8
+    const has_points::Bool
+    const has_lines::Bool
+    const has_areas::Bool
+    const is_line_zero_len::Bool
+    const is_geom_empty::Bool
+    # the geometry is a Polygon or MultiPolygon (Java `instanceof Polygonal`):
+    # every node of it lies on its boundary, so node location never needs the
+    # locator. `is_polygonal_empty` is `GI.isempty` of such a geometry, for
+    # which every location is EXTERIOR.
+    const is_polygonal::Bool
+    const is_polygonal_empty::Bool
+    # Java `isSelfNodingRequired()`, a function of the geometry's trait and
+    # the flags above
+    const is_self_noding_required::Bool
+    # id counter for extracted elements (Java `elementId`); never reset, so
+    # repeated extraction (prepared mode) keeps producing distinct ids.
+    element_id::Int32
+    # lazy caches. `P` is the manifold's kernel point type (Phase 3): the
+    # coordinate type of every node point and segment-string vertex.
+    unique_points::Union{Nothing, Set{P}}
+    locator::Union{Nothing, LOC}
+end
+
+"""
     RelateGeometry(m::Manifold, geom; exact, is_prepared = false,
                    boundary_rule = Mod2Boundary())
 
@@ -40,52 +83,63 @@ the only additions (consistent with [`RelatePointLocator`](@ref)). Where the
 Java caches `geomEnv = input.getEnvelopeInternal()`, here `extent` is the
 union of the interaction bounds (`rk_interaction_bounds`) of the non-empty
 elements, or `nothing` if the geometry is empty.
+
+The struct holds the geometry (`geom`, the extent-cached wrapper tree), its
+`extent`, and a [`RelateGeometryCore`](@ref) with everything else; the core's
+fields read as properties of the `RelateGeometry` (`rg.dim`, `rg.locator`,
+...).
 """
-mutable struct RelateGeometry{M <: Manifold, E, G, BR <: BoundaryNodeRule, X, P}
-    const m::M
-    const exact::E
-    const geom::G
-    const is_prepared::Bool
-    const boundary_rule::BR
-    const extent::X
-    const dim::Int8
-    const has_points::Bool
-    const has_lines::Bool
-    const has_areas::Bool
-    const is_line_zero_len::Bool
-    const is_geom_empty::Bool
-    # id counter for extracted elements (Java `elementId`); never reset, so
-    # repeated extraction (prepared mode) keeps producing distinct ids.
-    element_id::Int32
-    # lazy caches. `P` is the manifold's kernel point type (Phase 3): the
-    # coordinate type of every node point and segment-string vertex.
-    unique_points::Union{Nothing, Set{P}}
-    locator::Union{Nothing, RelatePointLocator{M, E, G, BR, P}}
+struct RelateGeometry{M <: Manifold, E, G, BR <: BoundaryNodeRule, X, P, LOC}
+    geom::G
+    extent::Union{Nothing, X}
+    core::RelateGeometryCore{M, E, BR, P, LOC}
 end
+
+# The core's fields read as properties of the facade. (The name is a
+# constant at every call site, so this folds to a direct field access.)
+@inline function Base.getproperty(rg::RelateGeometry, name::Symbol)
+    (name === :geom || name === :extent || name === :core) && return getfield(rg, name)
+    return getproperty(getfield(rg, :core), name)
+end
+Base.propertynames(rg::RelateGeometry) =
+    (fieldnames(RelateGeometry)..., fieldnames(RelateGeometryCore)...)
 
 function RelateGeometry(m::Manifold, geom; exact,
         is_prepared::Bool = false, boundary_rule::BoundaryNodeRule = Mod2Boundary())
     #-- cache geometry metadata
     is_geom_empty = _relate_is_empty(geom)
+    trait = GI.trait(geom)
+    is_polygonal = trait isa Union{GI.PolygonTrait, GI.MultiPolygonTrait}
+    is_polygonal_empty = is_polygonal && GI.isempty(geom)
     #-- Hold an extent-cached wrapper tree instead of the raw input: one
     #-- coordinate pass here makes every downstream extent consult (the
     #-- engine's envelope checks, extraction filters, line-end walks, point
     #-- locator short-circuits) O(1) — the GI equivalent of the envelope
     #-- cache JTS carries on every Geometry. Coordinates are never copied:
-    #-- the wrappers share the original linework objects.
-    geom = is_geom_empty ? geom : _relate_cache_extents(m, geom)
+    #-- the wrappers share the original linework objects. (An empty geometry
+    #-- goes through the pass too, which returns empty elements as they are:
+    #-- skipping it here would make the wrapped type depend on a run-time
+    #-- value.)
+    geom = _relate_cache_extents(m, geom)
     extent = _relate_extent(m, geom)
     dim = _geom_dimension(geom)
     dim, has_points, has_lines, has_areas = _analyze_dimensions(geom, dim, is_geom_empty)
     is_line_zero_len = _is_zero_length_line(geom, dim)
-    #-- P (the kernel point type) cannot be inferred from the `nothing` lazy
-    #-- caches, so spell out every type parameter
+    is_self_noding = _is_self_noding_required(geom, has_lines, has_areas)
+    #-- P (the kernel point type) and the locator type cannot be inferred
+    #-- from the `nothing` lazy caches, so spell out every type parameter
     P = _kernel_point_type(m)
-    return RelateGeometry{typeof(m), typeof(exact), typeof(geom), typeof(boundary_rule),
-            typeof(extent), P}(
-        m, exact, geom, is_prepared, boundary_rule, extent,
+    LOC = _locator_type(m, exact, boundary_rule)
+    core = RelateGeometryCore{typeof(m), typeof(exact), typeof(boundary_rule), P, LOC}(
+        m, exact, is_prepared, boundary_rule,
         dim, has_points, has_lines, has_areas, is_line_zero_len, is_geom_empty,
+        is_polygonal, is_polygonal_empty, is_self_noding,
         Int32(0), nothing, nothing)
+    #-- an empty geometry has no extent; its `X` is the kernel's extent type,
+    #-- which is also what a non-empty one of `Float64` coordinates has
+    X = extent === nothing ? _kernel_extent_type(m) : typeof(extent)
+    return RelateGeometry{typeof(m), typeof(exact), typeof(geom), typeof(boundary_rule),
+        X, P, LOC}(geom, extent, core)
 end
 
 # Recursive emptiness (Java `Geometry.isEmpty()`): a collection is empty iff
@@ -210,9 +264,7 @@ function _relate_cache_extents(m::Manifold, trait::GI.AbstractPolygonTrait, poly
         return poly
     end
     rings = [_relate_cache_extents(m, GI.trait(r), r) for r in GI.getring(poly)]
-    ext = _polygon_cache_extent(m, poly, rings)
-    ext === nothing && return poly
-    return GI.geointerface_geomtype(trait)(rings; extent = ext, crs = GI.crs(poly))
+    return _rewrap_with_extent(m, trait, poly, rings, _polygon_cache_extent(m, poly, rings))
 end
 
 # The extent stored on a polygon wrapper must be its interaction bounds, so
@@ -220,16 +272,57 @@ end
 # the union of the ring boxes just stored on the wrapped rings; on
 # `Spherical` the region box also covers enclosed axis points, so it is
 # computed via the kernel (once, here — every later consult reads it).
-_polygon_cache_extent(m::Manifold, poly, rings) = _union_stored_extents(m, rings)
+_polygon_cache_extent(m::Manifold, poly, rings) = _union_child_extents(m, rings)
 _polygon_cache_extent(m::Spherical, poly, rings) = rk_interaction_bounds(m, poly)
 
 #-- collections (covers Multi* types too): recurse, union the child extents
 function _relate_cache_extents(m::Manifold, trait::GI.AbstractGeometryCollectionTrait, geom)
     children = [_relate_cache_extents(m, GI.trait(g), g) for g in GI.getgeom(geom)]
-    ext = _union_stored_extents(m, children)
-    ext === nothing && return geom
-    return GI.geointerface_geomtype(trait)(children; extent = ext, crs = GI.crs(geom))
+    return _rewrap_with_extent(m, trait, geom, children, _union_child_extents(m, children))
 end
+
+#=
+The extent of a level from its (already cached) children, and the wrapper
+that stores it. Two cases, chosen by the children's element type so that the
+result type follows from the input type wherever the input type says enough:
+
+- Every child is a wrapper carrying a stored kernel extent — what this pass
+  produces for linework and polygons of `Float64` coordinates. Then the
+  level's extent has that type whatever the children are, even if there are
+  none (`_empty_kernel_extent`, the neutral element of the union), and the
+  level is always re-wrapped. The wrapper is built with its field
+  constructor, because the keyword constructors read their `Z`/`M` flags off
+  the first child.
+- Otherwise (children that carry no extent, or of types unknown until run
+  time) there may be no extent to store, and the level is returned as it is.
+=#
+function _union_child_extents(m::Manifold, children::Vector{C}) where {C}
+    _carries_kernel_extent(m, C) || return _union_stored_extents(m, children)
+    ext = _empty_kernel_extent(m)
+    for c in children
+        ext = Extents.union(ext, c.extent)
+    end
+    return ext
+end
+_union_child_extents(m::Manifold, children) = _union_stored_extents(m, children)
+
+_carries_kernel_extent(m::Manifold, ::Type{C}) where {C} =
+    C <: GI.Wrappers.WrapperGeometry && isconcretetype(C) && hasfield(C, :extent) &&
+    fieldtype(C, :extent) === _kernel_extent_type(m)
+
+_rewrap_with_extent(m::Manifold, trait, geom, children, ::Nothing) = geom
+function _rewrap_with_extent(m::Manifold, trait, geom, children::Vector{C}, ext::Extents.Extent) where {C}
+    crs = GI.crs(geom)
+    _carries_kernel_extent(m, C) ||
+        return GI.geointerface_geomtype(trait)(children; extent = ext, crs)
+    Z, M = _wrapper_zm(C)
+    return GI.geointerface_geomtype(trait){Z, M, Vector{C}, typeof(ext), typeof(crs)}(
+        children, ext, crs)
+end
+_rewrap_with_extent(m::Manifold, trait, geom, children, ext::Extents.Extent) =
+    GI.geointerface_geomtype(trait)(children; extent = ext, crs = GI.crs(geom))
+
+_wrapper_zm(::Type{<:GI.Wrappers.WrapperGeometry{Z, M}}) where {Z, M} = (Z, M)
 
 #-- any other trait: leave untouched
 _relate_cache_extents(::Manifold, ::GI.AbstractTrait, geom) = geom
@@ -356,6 +449,13 @@ is_prepared(rg::RelateGeometry) = rg.is_prepared
 get_extent(rg::RelateGeometry) = rg.extent
 get_dimension(rg::RelateGeometry) = rg.dim
 
+# The queries the topology computer makes of an input, on its core.
+get_dimension(core::RelateGeometryCore) = core.dim
+is_geom_empty(core::RelateGeometryCore) = core.is_geom_empty
+has_area_and_line(core::RelateGeometryCore) = core.has_areas && core.has_lines
+is_self_noding_required(core::RelateGeometryCore) = core.is_self_noding_required
+_locator_type(::RelateGeometryCore{M, E, BR, P, LOC}) where {M, E, BR, P, LOC} = LOC
+
 # Port of RelateGeometry.hasDimension(dim).
 function has_dimension(rg::RelateGeometry, dim::Integer)
     dim == DIM_P && return rg.has_points
@@ -384,22 +484,39 @@ has_edges(rg::RelateGeometry) = rg.has_lines || rg.has_areas
 
 # Port of RelateGeometry.getLocator (lazy).
 function _get_locator(rg::RelateGeometry)
-    loc = rg.locator
+    core = rg.core
+    loc = core.locator
     loc === nothing || return loc
-    loc = RelatePointLocator(rg.m, rg.geom; exact = rg.exact,
-        is_prepared = rg.is_prepared, boundary_rule = rg.boundary_rule)
-    rg.locator = loc
+    loc = RelatePointLocator(core.m, rg.geom; exact = core.exact,
+        is_prepared = core.is_prepared, boundary_rule = core.boundary_rule)
+    core.locator = loc
     return loc
 end
 
-# Port of RelateGeometry.isNodeInArea.
-function is_node_in_area(rg::RelateGeometry, node_pt, parent_polygonal)
-    loc = locate_node_with_dim(_get_locator(rg), node_pt, parent_polygonal)
-    return loc == DL_AREA_INTERIOR
+#=
+Node location on the geometry-independent core. A node of a polygonal
+geometry lies on its boundary (the isNode branch of
+`RelatePointLocator.locateWithDim`), which needs no locator at all; for any
+other geometry `locator` is the geometry's locator — the callers differ only
+in how they obtain it lazily (`_get_locator` here, where the geometry is at
+hand; `_node_locator` in the topology computer, where it is not).
+=#
+@inline _is_polygonal_node(core::RelateGeometryCore) = core.is_polygonal
+@inline _polygonal_node_dimloc(core::RelateGeometryCore) =
+    core.is_polygonal_empty ? DL_EXTERIOR : DL_AREA_BOUNDARY
+
+function locate_node_with_dim(rg::RelateGeometry, node_pt, parent_polygonal::Integer)
+    core = rg.core
+    _is_polygonal_node(core) && return _polygonal_node_dimloc(core)
+    return locate_node_with_dim(_get_locator(rg), node_pt, parent_polygonal)
 end
 
+# Port of RelateGeometry.isNodeInArea.
+is_node_in_area(rg::RelateGeometry, node_pt, parent_polygonal::Integer) =
+    locate_node_with_dim(rg, node_pt, parent_polygonal) == DL_AREA_INTERIOR
+
 locate_line_end_with_dim(rg::RelateGeometry, p) =
-    locate_line_end_with_dim(_get_locator(rg), p)
+    locate_line_end_with_dim(_get_locator(rg), rg.geom, p)
 
 """
     locate_area_vertex(rg::RelateGeometry, pt)
@@ -410,16 +527,16 @@ may be in the interior.
 """
 function locate_area_vertex(rg::RelateGeometry, pt)
     #=
-    Can pass a `nothing` polygon, because the point is an exact vertex,
+    Can pass no parent polygonal, because the point is an exact vertex,
     which will be detected as being on the boundary of its polygon
     =#
-    return locate_node(rg, pt, nothing)
+    return locate_node(rg, pt, NO_POLYGONAL)
 end
 
-locate_node(rg::RelateGeometry, pt, parent_polygonal) =
-    locate_node(_get_locator(rg), pt, parent_polygonal)
+locate_node(rg::RelateGeometry, pt, parent_polygonal::Integer) =
+    dimloc_location(locate_node_with_dim(rg, pt, parent_polygonal))
 
-locate_with_dim(rg::RelateGeometry, pt) = locate_with_dim(_get_locator(rg), pt)
+locate_with_dim(rg::RelateGeometry, pt) = locate_with_dim(_get_locator(rg), rg.geom, pt)
 
 """
     is_self_noding_required(rg::RelateGeometry)
@@ -430,16 +547,19 @@ may self-cross — i.e. lines, and overlapping elements in
 GeometryCollections. Self-noding is not required for polygonal geometries,
 since they can only touch at vertices.
 """
-function is_self_noding_required(rg::RelateGeometry)
-    trait = GI.trait(rg.geom)
+is_self_noding_required(rg::RelateGeometry) = rg.core.is_self_noding_required
+
+# Computed once, in the constructor, where the geometry is at hand.
+function _is_self_noding_required(geom, has_lines::Bool, has_areas::Bool)
+    trait = GI.trait(geom)
     if trait isa Union{GI.AbstractPointTrait, GI.AbstractMultiPointTrait,
             GI.AbstractPolygonTrait, GI.AbstractMultiPolygonTrait}
         return false
     end
     #-- a GC with a single polygon does not need noding
-    rg.has_areas && _num_geometries(rg.geom) == 1 && return false
+    has_areas && _num_geometries(geom) == 1 && return false
     #-- GCs with only points do not need noding
-    !rg.has_areas && !rg.has_lines && return false
+    !has_areas && !has_lines && return false
     return true
 end
 
@@ -466,10 +586,11 @@ has_boundary(rg::RelateGeometry) = has_boundary(_get_locator(rg))
 
 function get_unique_points(rg::RelateGeometry)
     #-- will be re-used in prepared mode
-    up = rg.unique_points
+    core = rg.core
+    up = core.unique_points
     up === nothing || return up
-    up = _create_unique_points(rg.m, rg.geom)
-    rg.unique_points = up
+    up = _create_unique_points(core.m, rg.geom)
+    core.unique_points = up
     return up
 end
 
@@ -502,41 +623,58 @@ function _add_component_coordinates!(set, m, ::GI.AbstractCurveTrait, geom)
 end
 _add_component_coordinates!(set, m, ::GI.AbstractTrait, geom) = nothing
 
-# Port of RelateGeometry.getEffectivePoints: the point elements which are not
-# covered by an element of higher dimension. (This JTS version has no
-# MAX_EFFECTIVE_POINTS cap; all points are checked.) Returns the point
-# geometries themselves, as in Java.
-function get_effective_points(rg::RelateGeometry)
-    pt_list_all = Any[]
-    _extract_point_elements!(pt_list_all, rg.geom)
-    pt_list_all = map(identity, pt_list_all)
+#=
+Port of RelateGeometry.getEffectivePoints: the point elements which are not
+covered by an element of higher dimension. (This JTS version has no
+MAX_EFFECTIVE_POINTS cap; all points are checked.)
 
-    get_dimension_real(rg) <= DIM_P && return pt_list_all
-
-    #-- only return Points not covered by another element
-    filter!(pt_list_all) do p
-        GI.isempty(p) && return false
-        loc_dim = locate_with_dim(rg, _to_kernel_point(rg.m, p))
-        return dimloc_dimension(loc_dim) == DIM_P
-    end
-    return pt_list_all
+Java returns a list of `Point` geometries, which the engine then converts
+and feeds to `computePoint` one by one. A list of point *geometries* has no
+concrete element type for a collection, and for a lone point it is an
+allocation per evaluation; the engine only ever wants their coordinates, in
+order, and may stop early. So the port is a traversal:
+`foreach_effective_point(f, rg)` calls `f` with the kernel point of each
+effective point element, in element order, until `f` returns `true`, and
+returns whether it did. Empty points are skipped (as the engine's loop did).
+`get_effective_points` collects them, for callers that want the list.
+=#
+function foreach_effective_point(f::F, rg::RelateGeometry) where {F}
+    check_covered = get_dimension_real(rg) > DIM_P
+    return _foreach_effective_point(f, rg, check_covered, rg.geom)
 end
 
+_foreach_effective_point(f::F, rg::RelateGeometry, check_covered::Bool, geom) where {F} =
+    _foreach_effective_point(f, rg, check_covered, GI.trait(geom), geom)
+function _foreach_effective_point(f::F, rg::RelateGeometry, check_covered::Bool,
+        ::GI.AbstractPointTrait, geom) where {F}
+    GI.isempty(geom) && return false
+    pt = _to_kernel_point(rg.m, geom)
+    #-- only Points not covered by another element are effective
+    if check_covered && dimloc_dimension(locate_with_dim(rg, pt)) != DIM_P
+        return false
+    end
+    return f(pt)::Bool
+end
 # Equivalent of Java PointExtracter.getPoints: every Point element, including
 # those nested in collections.
-_extract_point_elements!(list, geom) =
-    _extract_point_elements!(list, GI.trait(geom), geom)
-function _extract_point_elements!(list, ::GI.AbstractPointTrait, geom)
-    push!(list, geom)
-    return nothing
-end
-function _extract_point_elements!(list, ::GI.AbstractGeometryCollectionTrait, geom)
+function _foreach_effective_point(f::F, rg::RelateGeometry, check_covered::Bool,
+        ::GI.AbstractGeometryCollectionTrait, geom) where {F}
     for g in GI.getgeom(geom)
-        _extract_point_elements!(list, g)
+        _foreach_effective_point(f, rg, check_covered, g)::Bool && return true
     end
-    return nothing
+    return false
 end
-_extract_point_elements!(list, ::GI.AbstractTrait, geom) = nothing
+_foreach_effective_point(f::F, rg::RelateGeometry, check_covered::Bool,
+    ::GI.AbstractTrait, geom) where {F} = false
+
+function get_effective_points(rg::RelateGeometry)
+    pts = Vector{_kernel_point_type(rg.m)}()
+    foreach_effective_point(rg) do pt
+        push!(pts, pt)
+        return false
+    end
+    return pts
+end
 
 """
     extract_segment_strings(rg::RelateGeometry, is_a::Bool, ext_filter)
@@ -553,40 +691,69 @@ given extent (one per line, one per polygon ring). If `ext_filter` is
     must early-return on empty inputs before extraction.
 """
 function extract_segment_strings(rg::RelateGeometry, is_a::Bool, ext_filter)
-    #-- `RelateSegmentString{P}` is concrete (its geometry references are
-    #-- opaque), so the vector is concretely typed and the per-segment loops
-    #-- downstream (`_segment_extent_table`, the NestedLoop enumerator) stay
-    #-- statically dispatched, for any input geometry type
+    #-- `RelateSegmentString{P}` is concrete (it refers to its parent
+    #-- polygonal element by index), so the vector is concretely typed and
+    #-- the per-segment loops downstream (`_segment_extent_table`, the
+    #-- NestedLoop enumerator) stay statically dispatched, for any input
+    #-- geometry type
     seg_strings = Vector{RelateSegmentString{_kernel_point_type(rg.m)}}()
-    _extract_segment_strings!(rg, is_a, ext_filter, rg.geom, seg_strings)
+    _extract_segment_strings!(rg, is_a, ext_filter, rg.geom, seg_strings, Int32(0), true)
     return seg_strings
 end
 
-function _extract_segment_strings!(rg::RelateGeometry, is_a::Bool, ext_filter, geom, seg_strings)
+#=
+The walk threads `num_polygonal`, the number of polygonal elements passed so
+far, and returns its new value: the index of a polygonal element is its
+position among the elements `RelatePointLocator` extracts (non-empty
+`Polygon`s and `MultiPolygon`s, in the same depth-first order), so that a
+segment string's `parent_polygonal` names the locator slot of its element.
+`listed` mirrors the locator's rule that an empty collection contributes no
+element. A polygon of any other polygon trait is not a polygonal element of
+the locator, and gets no index.
+=#
+function _extract_segment_strings!(rg::RelateGeometry, is_a::Bool, ext_filter, geom,
+        seg_strings, num_polygonal::Int32, listed::Bool)
     trait = GI.trait(geom)
-    #-- record if parent is MultiPolygon
-    parent_polygonal = trait isa GI.AbstractMultiPolygonTrait ? geom : nothing
-
     # Java iterates getGeometryN over getNumGeometries: for an atomic
     # geometry that yields the geometry itself.
-    elements = trait isa GI.AbstractGeometryCollectionTrait ? GI.getgeom(geom) : (geom,)
-    for g in elements
-        # Java `instanceof GeometryCollection` covers the Multi* types too.
-        if GI.trait(g) isa GI.AbstractGeometryCollectionTrait
-            _extract_segment_strings!(rg, is_a, ext_filter, g, seg_strings)
-        else
-            #-- an atomic input geometry's extent is already cached on `rg`
-            #-- (Java's getEnvelopeInternal cache); don't rescan it below
-            elem_ext = g === rg.geom ? get_extent(rg) : missing
-            _extract_segment_strings_from_atomic!(rg, is_a, g, parent_polygonal,
-                ext_filter, seg_strings, elem_ext)
+    if !(trait isa GI.AbstractGeometryCollectionTrait)
+        #-- an atomic input geometry's extent is already cached on `rg`
+        #-- (Java's getEnvelopeInternal cache); don't rescan it below
+        elem_ext = geom === rg.geom ? get_extent(rg) : missing
+        parent_polygonal = NO_POLYGONAL
+        if listed && trait isa GI.PolygonTrait && !GI.isempty(geom)
+            num_polygonal += Int32(1)
+            parent_polygonal = num_polygonal
         end
+        _extract_segment_strings_from_atomic!(rg, is_a, geom, parent_polygonal,
+            ext_filter, seg_strings, elem_ext)
+        return num_polygonal
     end
-    return nothing
+
+    listed = listed && !GI.isempty(geom)
+    if trait isa GI.MultiPolygonTrait
+        #-- record if parent is MultiPolygon: its polygons share its index
+        parent_polygonal = NO_POLYGONAL
+        if listed
+            num_polygonal += Int32(1)
+            parent_polygonal = num_polygonal
+        end
+        for g in GI.getgeom(geom)
+            _extract_segment_strings_from_atomic!(rg, is_a, g, parent_polygonal,
+                ext_filter, seg_strings, missing)
+        end
+        return num_polygonal
+    end
+    # Java `instanceof GeometryCollection` covers the Multi* types too.
+    for g in GI.getgeom(geom)
+        num_polygonal = _extract_segment_strings!(rg, is_a, ext_filter, g, seg_strings,
+            num_polygonal, listed)::Int32
+    end
+    return num_polygonal
 end
 
 function _extract_segment_strings_from_atomic!(rg::RelateGeometry, is_a::Bool, geom,
-        parent_polygonal, ext_filter, seg_strings, elem_ext = missing)
+        parent_polygonal::Int32, ext_filter, seg_strings, elem_ext = missing)
     GI.isempty(geom) && return nothing
     if ext_filter !== nothing
         if elem_ext === missing
@@ -595,28 +762,28 @@ function _extract_segment_strings_from_atomic!(rg::RelateGeometry, is_a::Bool, g
         !Extents.intersects(ext_filter, elem_ext) && return nothing
     end
 
-    rg.element_id += Int32(1)
+    core = rg.core
+    core.element_id += Int32(1)
     trait = GI.trait(geom)
     if trait isa GI.AbstractCurveTrait
-        pts = _to_kernel_points(rg.m, geom)
-        ss = _rss_create_line(pts, is_a, rg.element_id, rg)
+        pts = _to_kernel_points(core.m, geom)
+        ss = _rss_create_line(pts, is_a, core.element_id)
         push!(seg_strings, ss)
     elseif trait isa GI.AbstractPolygonTrait
-        parent_poly = parent_polygonal !== nothing ? parent_polygonal : geom
         #-- the exterior ring's extent is the element extent (for an invalid
         #-- polygon with a hole outside its shell it is a superset, which can
         #-- only under-prune — extracted non-interacting edges are harmless)
         _extract_ring_to_segment_string!(rg, is_a, GI.getexterior(geom), 0, ext_filter,
-            parent_poly, seg_strings, elem_ext)
+            parent_polygonal, seg_strings, elem_ext)
         for (i, hole) in enumerate(GI.gethole(geom))
-            _extract_ring_to_segment_string!(rg, is_a, hole, i, ext_filter, parent_poly, seg_strings)
+            _extract_ring_to_segment_string!(rg, is_a, hole, i, ext_filter, parent_polygonal, seg_strings)
         end
     end
     return nothing
 end
 
 function _extract_ring_to_segment_string!(rg::RelateGeometry, is_a::Bool, ring, ring_id::Integer,
-        ext_filter, parent_poly, seg_strings, ring_ext = missing)
+        ext_filter, parent_polygonal::Int32, seg_strings, ring_ext = missing)
     GI.isempty(ring) && return nothing
     if ext_filter !== nothing
         if ring_ext === missing
@@ -629,7 +796,7 @@ function _extract_ring_to_segment_string!(rg::RelateGeometry, is_a::Bool, ring, 
     require_cw = ring_id == 0
     pts = _to_kernel_points(rg.m, ring)
     pts = _orient_ring(rg.m, pts, require_cw, ring_id != 0; exact = rg.exact)
-    ss = _rss_create_ring(pts, is_a, rg.element_id, ring_id, parent_poly, rg)
+    ss = _rss_create_ring(pts, is_a, rg.core.element_id, ring_id, parent_polygonal)
     push!(seg_strings, ss)
     return nothing
 end
@@ -749,37 +916,38 @@ In JTS this extends `BasicSegmentString`; here the coordinates are stored
 directly in `pts`. Segment indices are 1-based: segment `i` runs from
 `pts[i]` to `pts[i + 1]` (the Java equivalents are 0-based).
 
-The geometry references are deliberately opaque (abstract field types, as
-they are in Java): `parent_polygonal` is only ever compared by identity and
-carried into [`NodeSection`](@ref)s, so parameterizing on the input geometry
-type would only re-specialize the whole edge machinery per geometry-type
-pair (a pure compile-time cost). Only `pts` — the per-segment hot path —
-stays concretely typed, on the manifold's kernel point type `P`.
+`parent_polygonal` is the index of the ring's polygonal element among the
+polygonal elements of its input geometry (`NO_POLYGONAL` for a line, or for
+a ring of a polygon that is not one — see `_extract_segment_strings!`). JTS
+holds a reference to the element, and another to the input `RelateGeometry`;
+the index carries what the first was used for, and nothing reads the second,
+so the type depends on the kernel point type `P` alone and the whole edge
+machinery is compiled once per manifold.
 """
 struct RelateSegmentString{P}
     is_a::Bool
     dim::Int8
     id::Int32
     ring_id::Int32
-    input_geom::RelateGeometry
-    parent_polygonal::Any
+    parent_polygonal::Int32
     pts::Vector{P}
 end
 
 # Port of RelateSegmentString.createLine.
-_rss_create_line(pts::Vector, is_a::Bool, element_id::Integer, parent::RelateGeometry) =
-    _rss_create(pts, is_a, DIM_L, element_id, -1, nothing, parent)
+_rss_create_line(pts::Vector, is_a::Bool, element_id::Integer) =
+    _rss_create(pts, is_a, DIM_L, element_id, -1, NO_POLYGONAL)
 
 # Port of RelateSegmentString.createRing.
 _rss_create_ring(pts::Vector, is_a::Bool, element_id::Integer, ring_id::Integer,
-        poly, parent::RelateGeometry) =
-    _rss_create(pts, is_a, DIM_A, element_id, ring_id, poly, parent)
+        parent_polygonal::Integer) =
+    _rss_create(pts, is_a, DIM_A, element_id, ring_id, parent_polygonal)
 
 # Port of RelateSegmentString.createSegmentString.
 function _rss_create(pts::Vector, is_a::Bool, dim::Int8, element_id::Integer,
-        ring_id::Integer, poly, parent::RelateGeometry)
+        ring_id::Integer, parent_polygonal::Integer)
     pts = _remove_repeated_points(pts)
-    return RelateSegmentString(is_a, dim, Int32(element_id), Int32(ring_id), parent, poly, pts)
+    return RelateSegmentString(is_a, dim, Int32(element_id), Int32(ring_id),
+        Int32(parent_polygonal), pts)
 end
 
 # Port of CoordinateArrays.removeRepeatedPoints (via hasRepeatedPoints):

@@ -23,21 +23,43 @@ end
     line2 = GI.LineString([(2.0, 0.0), (3.0, 1.0)])
     poly1 = GI.Polygon([[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)]])
     poly2 = GI.Polygon([[(2.0, 0.0), (3.0, 0.0), (3.0, 1.0), (2.0, 0.0)]])
-    homogeneous = GI.GeometryCollection(Any[line1, line2, poly1, poly2])
-    loc = GO.RelatePointLocator(Planar(), homogeneous; exact = True())
-
-    @test isconcretetype(eltype(loc.lines))
-    @test isconcretetype(eltype(loc.polygons))
-    @test @inferred(GO.locate_on_polygonal(loc, (0.75, 0.25), false, nothing, 1)) ==
-          GO.LOC_INTERIOR
-
-    # Mixed polygonal implementations remain supported and widen naturally.
     multipoly = GI.MultiPolygon([[[(4.0, 0.0), (5.0, 0.0), (5.0, 1.0),
                                     (4.0, 0.0)]]])
-    heterogeneous = GI.GeometryCollection(Any[poly1, multipoly])
-    mixed_loc = GO.RelatePointLocator(Planar(), heterogeneous; exact = True())
-    @test !isconcretetype(eltype(mixed_loc.polygons))
-    @test GO.locate(mixed_loc, (4.75, 0.25)) == GO.LOC_INTERIOR
+    m = Planar()
+    LOC = GO._locator_type(m, True(), GO.Mod2Boundary())
+    @test isconcretetype(LOC)
+
+    # A collection is normalised into kernel-space elements when the locator
+    # is built, so the element vectors are concretely typed whatever the
+    # collection holds — including elements of different types.
+    for gc in (GI.GeometryCollection(Any[line1, line2, poly1, poly2]),
+            GI.GeometryCollection(Any[line1, poly1, multipoly]),
+            GI.GeometryCollection(Any[GI.GeometryCollection(Any[poly1]), multipoly, line2]))
+        loc = GO.RelatePointLocator(m, gc; exact = True())
+        @test loc isa LOC
+        @test length(loc.lines) == loc.num_lines
+        @test length(loc.polygons) == loc.num_polygons == 2
+        @test @inferred(GO.locate_on_polygonal(loc, gc, (0.75, 0.25), false,
+            GO.NO_POLYGONAL, 1)) == GO.LOC_INTERIOR
+        @test @inferred(GO.locate(loc, gc, (0.75, 0.25))) == GO.LOC_INTERIOR
+    end
+    mixed = GI.GeometryCollection(Any[poly1, multipoly])
+    @test GO.locate(GO.RelatePointLocator(m, mixed; exact = True()), mixed,
+        (4.75, 0.25)) == GO.LOC_INTERIOR
+
+    # A curve, multi-curve, polygon or multi-polygon holds its elements in
+    # place: nothing is copied, and the locator is of the same type.
+    for (geom, pt, expected) in (
+            (line1, (0.5, 0.5), GO.LOC_INTERIOR),
+            (GI.MultiLineString([line1, line2]), (2.0, 0.0), GO.LOC_BOUNDARY),
+            (poly1, (0.75, 0.25), GO.LOC_INTERIOR),
+            (multipoly, (4.75, 0.25), GO.LOC_INTERIOR))
+        loc = @inferred GO.RelatePointLocator(m, geom; exact = True())
+        @test loc isa LOC
+        @test isempty(loc.lines) && isempty(loc.polygons)
+        @test loc.num_lines + loc.num_polygons >= 1
+        @test @inferred(GO.locate(loc, geom, pt)) == expected
+    end
 end
 
 # Port of LinearBoundaryTest.checkBoundaryPoints (+ extractPoints).
@@ -222,21 +244,21 @@ const gc_PLA = GI.GeometryCollection([
 # Port of RelatePointLocatorTest.checkDimLocation.
 function check_dim_location(geom, x, y, expected_dim_loc)
     locator = GO.RelatePointLocator(Planar(), geom; exact = True())
-    actual = GO.locate_with_dim(locator, (Float64(x), Float64(y)))
+    actual = GO.locate_with_dim(locator, geom, (Float64(x), Float64(y)))
     @test actual == expected_dim_loc
 end
 
 # Port of RelatePointLocatorTest.checkLineEndDimLocation.
 function check_line_end_dim_location(geom, x, y, expected_dim_loc)
     locator = GO.RelatePointLocator(Planar(), geom; exact = True())
-    actual = GO.locate_line_end_with_dim(locator, (Float64(x), Float64(y)))
+    actual = GO.locate_line_end_with_dim(locator, geom, (Float64(x), Float64(y)))
     @test actual == expected_dim_loc
 end
 
 # Port of RelatePointLocatorTest.checkNodeLocation.
 function check_node_location(geom, x, y, expected_loc)
     locator = GO.RelatePointLocator(Planar(), geom; exact = True())
-    actual = GO.locate_node(locator, (Float64(x), Float64(y)), nothing)
+    actual = GO.locate_node(locator, (Float64(x), Float64(y)), GO.NO_POLYGONAL)
     @test actual == expected_loc
 end
 

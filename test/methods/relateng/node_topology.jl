@@ -18,12 +18,14 @@ const NODE = GO.vertex_node((0.0, 0.0))
 
 # Convenience constructor mirroring the Java NodeSection constructor
 # argument order, with defaults for an A-geometry shell corner at NODE.
-make_section(; is_a = true, dim = GO.DIM_A, id = 1, ring_id = 0, poly = nothing,
+make_section(; is_a = true, dim = GO.DIM_A, id = 1, ring_id = 0, poly = GO.NO_POLYGONAL,
         at_vertex = true, v0 = (1.0, 0.0), node = NODE, v1 = (0.0, 1.0)) =
     GO.NodeSection(is_a, Int8(dim), Int32(id), Int32(ring_id), poly, at_vertex, v0, node, v1)
 
 @testset "NodeSection accessors" begin
-    poly = GI.Polygon([[(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 0.0)]])
+    # the parent polygonal is the element's index among the geometry's
+    # polygonal elements (`NO_POLYGONAL` for none)
+    poly = Int32(3)
     ns = make_section(; poly)
     @test GO.get_vertex(ns, 0) == (1.0, 0.0)
     @test GO.get_vertex(ns, 1) == (0.0, 1.0)
@@ -43,7 +45,7 @@ make_section(; is_a = true, dim = GO.DIM_A, id = 1, ring_id = 0, poly = nothing,
         at_vertex = false, v1 = nothing)
     @test !GO.is_area(line)
     @test !GO.is_a(line)
-    @test GO.get_polygonal(line) === nothing
+    @test GO.get_polygonal(line) === GO.NO_POLYGONAL
     @test GO.get_vertex(line, 1) === nothing
 
     @test GO.is_area_area(ns, hole)
@@ -148,8 +150,8 @@ end
 
 @testset "NodeSections" begin
     m = Planar()
-    poly_a = GI.Polygon([[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)]])
-    poly_b = GI.Polygon([[(0.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 0.0)]])
+    poly_a = Int32(1)
+    poly_b = Int32(2)
 
     nss = GO.NodeSections(NODE)
     @test !GO.has_interaction_ab(nss)
@@ -167,9 +169,9 @@ end
 
     # getPolygonal skips sections without a parent polygonal
     nss_line = GO.NodeSections(NODE)
-    GO.add_node_section!(nss_line, make_section(; dim = GO.DIM_L, ring_id = -1, poly = nothing))
-    @test GO.get_polygonal(nss_line, true) === nothing
-    @test GO.get_polygonal(nss_line, false) === nothing
+    GO.add_node_section!(nss_line, make_section(; dim = GO.DIM_L, ring_id = -1))
+    @test GO.get_polygonal(nss_line, true) === GO.NO_POLYGONAL
+    @test GO.get_polygonal(nss_line, false) === GO.NO_POLYGONAL
     @test !GO.has_interaction_ab(nss_line)
 
     # create_node on a simple two-area touch (full port as of Task 17:
@@ -231,7 +233,7 @@ end
 
     # Port of section(ringId, v0x, v0y, nx, ny, v1x, v1y).
     section(ring_id, v0x, v0y, nx, ny, v1x, v1y) = GO.NodeSection(
-        true, GO.DIM_A, Int32(1), Int32(ring_id), nothing, false,
+        true, GO.DIM_A, Int32(1), Int32(ring_id), GO.NO_POLYGONAL, false,
         (Float64(v0x), Float64(v0y)),
         GO.vertex_node((Float64(nx), Float64(ny))),
         (Float64(v1x), Float64(v1y)))

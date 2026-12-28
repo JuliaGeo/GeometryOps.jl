@@ -310,8 +310,8 @@ end
     poly_a = GI.Polygon([[(-2.0, -1.0), (0.0, 0.0), (1.0, 2.0), (3.0, 2.0), (3.0, -1.0), (-2.0, -1.0)]])
     poly_b = GI.Polygon([[(1.0, -2.0), (0.0, 0.0), (-1.0, 2.0), (-3.0, 2.0), (-3.0, -2.0), (1.0, -2.0)]])
     vkey = GO.vertex_node((0.0, 0.0))
-    nsa = GO.NodeSection(true, Int8(2), Int32(1), Int32(0), nothing, true, (-2.0, -1.0), vkey, (1.0, 2.0))
-    nsb = GO.NodeSection(false, Int8(2), Int32(1), Int32(0), nothing, true, (1.0, -2.0), vkey, (-1.0, 2.0))
+    nsa = GO.NodeSection(true, Int8(2), Int32(1), Int32(0), GO.NO_POLYGONAL, true, (-2.0, -1.0), vkey, (1.0, 2.0))
+    nsb = GO.NodeSection(false, Int8(2), Int32(1), Int32(0), GO.NO_POLYGONAL, true, (1.0, -2.0), vkey, (-1.0, 2.0))
     tc, pred = im_computer(poly_a, poly_b)
     GO.add_intersection!(tc, nsa, nsb)
     # crossing: interiors intersect; node is on both boundaries
@@ -319,7 +319,7 @@ end
 
     # touching variant: B's corner directions both on the same side of A's
     # corner — boundaries do not cross, interiors entry is not inferred
-    nsb_touch = GO.NodeSection(false, Int8(2), Int32(1), Int32(0), nothing, true, (-1.0, 2.0), vkey, (-2.0, 1.0))
+    nsb_touch = GO.NodeSection(false, Int8(2), Int32(1), Int32(0), GO.NO_POLYGONAL, true, (-1.0, 2.0), vkey, (-2.0, 1.0))
     tc, pred = im_computer(poly_a, poly_b)
     GO.add_intersection!(tc, nsa, nsb_touch)
     @test imstr(pred) == "FFFF0FFF2"

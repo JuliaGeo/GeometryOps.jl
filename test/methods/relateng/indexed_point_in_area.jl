@@ -127,13 +127,13 @@ function check_prepared_agreement(geom, pts)
     for pt in pts
         # unprepared = direct ring loop, prepared = indexed locator — a true
         # indexed-vs-simple differential on every query
-        GO.locate(loc_prep, pt) == GO.locate(loc_unprep, pt) || (n_mismatch += 1)
-        GO.locate_with_dim(loc_prep, pt) == GO.locate_with_dim(loc_unprep, pt) || (n_mismatch += 1)
+        GO.locate(loc_prep, geom, pt) == GO.locate(loc_unprep, geom, pt) || (n_mismatch += 1)
+        GO.locate_with_dim(loc_prep, geom, pt) == GO.locate_with_dim(loc_unprep, geom, pt) || (n_mismatch += 1)
     end
     @test n_mismatch == 0
     # cache sanity: prepared mode built (at most) one locator per polygonal
     # element; unprepared mode never builds one
-    @test length(loc_prep.poly_locator) == length(loc_prep.polygons)
+    @test length(loc_prep.poly_locator) == loc_prep.num_polygons
     @test all(isnothing, loc_unprep.poly_locator)
 end
 
