@@ -48,13 +48,16 @@ These are both completely non-allocating, and will only call `f` for indices tha
 
 A standard query is built on top of `depth_first_search`:
 
-```julia
-using SpatialTreeInterface, SortTileRecursiveTree, Extents
+```julia example=true
+import SpatialTreeInterface as STI
+using SortTileRecursiveTree: STRtree
+using Extents: Extent
 
-tree = STRtree([Extents.Extent(X = (x, x + 1), Y = (y, y + 1)) for x in 1:10, y in 1:10])
-query(tree, Extents.Extent(X = (1, 2), Y = (1, 2)))   # indices of extents that intersect
-query(tree, (1.5, 1.5))                               # any GeoInterface geometry works too
-query(tree, ext -> ext.X[1] > 5)                      # or any predicate on extents
+tree = STRtree([Extent(X = (x, x + 1), Y = (y, y + 1)) for x in 1:10, y in 1:10])
+
+STI.query(tree, Extent(X = (1, 2), Y = (1, 2)))   # indices of extents that intersect
+STI.query(tree, (1.5, 1.5))                       # any GeoInterface geometry works too
+STI.query(tree, ext -> ext.X[1] > 5)              # or any predicate on extents
 ```
 
 `FlatNoTree(collection)` wraps any collection as a single leaf, for brute-force search without building a tree.
@@ -69,7 +72,7 @@ The `SpatialTreeInterface.LoopStateMachine` submodule lets the callback `f` stee
 - `Action(:return, x)` - make the function running the loop return `x`.
 - `Action(:full_return, x)` - make the function running the loop return the `Action` itself, which propagates out of every enclosing `@controlflow` - i.e. out of a whole recursive traversal.  Use it to stop a tree query as soon as the first hit is found.
 
-```julia
+```julia example=true
 using SpatialTreeInterface.LoopStateMachine: Action
 
 first_hit = SpatialTreeInterface.depth_first_search(Base.Fix1(Extents.intersects, ext), tree) do i
