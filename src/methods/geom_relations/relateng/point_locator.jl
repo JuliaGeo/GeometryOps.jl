@@ -130,17 +130,6 @@ function AdjacentEdgeLocator(m::Manifold, geom; exact)
     return AdjacentEdgeLocator(m, exact, ring_list)
 end
 
-# The same locator over a list of polygonal elements: the rings of the
-# elements in list order, which is the order the walk above visits them in.
-# `RelatePointLocator` builds it this way from its normalised elements.
-function _adjacent_edge_locator(m::Manifold, polygonals::AbstractVector; exact)
-    ring_list = Vector{_kernel_point_type(m)}[]
-    for polygonal in polygonals
-        _ael_init!(m, ring_list, polygonal; exact)
-    end
-    return AdjacentEdgeLocator(m, exact, ring_list)
-end
-
 """
     locate(ael::AdjacentEdgeLocator, p)
 
@@ -236,43 +225,24 @@ end
 #==========================================================================
 ## Element storage
 
-JTS `RelatePointLocator` keeps three lists of `Geometry` references — points,
-lines, polygonal elements — because every Java geometry shares one class.
-Here a list of element references is only concretely typed if every element
-has the same type, and the type of a `GeometryCollection`'s elements is not
-known until run time. So the locator never stores element references:
+JTS `RelatePointLocator` keeps lists of `Geometry` references. A list of
+element references is only concretely typed if every element has one type,
+which a `GeometryCollection` does not promise, so the locator stores none.
+Points are kept as kernel points, lines contribute their endpoints to the
+[`LinearBoundary`](@ref), and the coordinates of lines and polygonal elements
+are read from one of two places:
 
-- **Points** are stored as kernel points (`Set{P}`), as in JTS.
-- **Lines** contribute their endpoints to the [`LinearBoundary`](@ref) when
-  the locator is built. Their coordinates are only needed again by a scan
-  for a point that is not a node.
-- **Polygonal elements** are located through one
-  [`IndexedPointInAreaLocator`](@ref) slot per element, or on the plane
-  unprepared by scanning the element's rings directly.
+1. A curve, multi-curve, polygon or multi-polygon **holds its elements in
+   place**. Their type follows from the geometry's type, so they are read
+   through the geometry itself, which the caller passes as `src`
+   (`_inplace_lines`, `_inplace_polygonal`). Nothing is copied.
+2. The elements of any other collection are **normalised** once, when the
+   locator is built, into kernel-space wrappers (`_kernel_line_type`,
+   `_kernel_polygonal_type`) whose types depend on the manifold alone.
 
-Where the coordinates of lines and polygonal elements are read from depends
-on the input geometry's trait, in two cases:
-
-1. A curve, a multi-curve, a polygon or a multi-polygon **holds its elements
-   in place**: a curve or a (multi)polygon is its own single element, and a
-   multi-curve's lines are its children. Their type follows from the
-   geometry's type, so the locator reads them through the geometry itself,
-   which the caller passes in as `src` (`_inplace_lines`,
-   `_inplace_polygonal`). Nothing is copied.
-2. Any other collection (a `GeometryCollection`, in practice) has elements
-   of types unknown until run time. They are **normalised** once, when the
-   locator is built, into the kernel-space element types below
-   (`_kernel_line_type`, `_kernel_polygonal_type`): GeoInterface wrappers
-   over `Vector{P}` coordinates with the element's interaction bounds stored
-   on them. Those types depend on the manifold alone, so the lists are
-   concretely typed for any collection, and every function that reads an
-   element works on both forms unchanged.
-
-The walk that builds the locator is therefore the only place that dispatches
-dynamically on a collection's elements, once per element; every point
-location afterwards is statically dispatched. A locator's type depends on
-the manifold, `exact` and the boundary rule only — not on the geometry it
-was built from.
+Building the locator of a collection is therefore the only place that
+dispatches on its elements at run time, and the locator's type does not
+depend on the geometry it was built from.
 ==========================================================================#
 
 # Kernel-space element types: what the elements of a collection are
@@ -288,13 +258,10 @@ _kernel_polygon_type(m::Manifold) = GI.Wrappers.Polygon{
 _kernel_polygonal_type(m::Manifold) = GI.Wrappers.MultiPolygon{
     _kernel_point_is3d(m), false, Vector{_kernel_polygon_type(m)}, _kernel_extent_type(m), Nothing}
 
-# The wrappers are built with their default (field) constructors: the
-# keyword constructors inspect the first child to find `Z`/`M`, which fails
-# for a polygonal element with no non-empty polygon.
-_kernel_line(m::Manifold, line) = _kernel_line_type(m)(
-    _to_kernel_points(m, line), _kernel_extent(m, rk_interaction_bounds(m, line)), nothing)
-_kernel_ring(m::Manifold, ring) = _kernel_ring_type(m)(
-    _to_kernel_points(m, ring), _kernel_extent(m, rk_interaction_bounds(m, ring)), nothing)
+# The wrappers are built with their field constructors: the keyword ones read
+# `Z`/`M` off the first child, which fails for an element with no children.
+_kernel_curve(::Type{T}, m::Manifold, curve) where {T} =
+    T(_to_kernel_points(m, curve), _kernel_extent(m, rk_interaction_bounds(m, curve)), nothing)
 
 # Empty rings and polygons contribute nothing to any consumer and cannot be
 # given bounds, so they are dropped. A polygon is dropped with its shell.
@@ -302,28 +269,22 @@ function _kernel_polygon!(polys::Vector, m::Manifold, poly)
     GI.isempty(poly) && return nothing
     shell = GI.getexterior(poly)
     GI.isempty(shell) && return nothing
-    rings = _kernel_ring_type(m)[_kernel_ring(m, shell)]
+    rings = [_kernel_curve(_kernel_ring_type(m), m, shell)]
     for hole in GI.gethole(poly)
-        GI.isempty(hole) || push!(rings, _kernel_ring(m, hole))
+        GI.isempty(hole) || push!(rings, _kernel_curve(_kernel_ring_type(m), m, hole))
     end
     push!(polys, _kernel_polygon_type(m)(
         rings, _kernel_extent(m, rk_interaction_bounds(m, poly)), nothing))
     return nothing
 end
 
-function _kernel_polygonal(m::Manifold, ::GI.PolygonTrait, poly)
+function _kernel_polygonal(m::Manifold, trait, geom)
     polys = _kernel_polygon_type(m)[]
-    _kernel_polygon!(polys, m, poly)
-    return _kernel_polygonal_type(m)(
-        polys, _kernel_extent(m, rk_interaction_bounds(m, poly)), nothing)
-end
-function _kernel_polygonal(m::Manifold, ::GI.MultiPolygonTrait, mp)
-    polys = _kernel_polygon_type(m)[]
-    for poly in GI.getgeom(mp)
+    for poly in (trait isa GI.PolygonTrait ? (geom,) : GI.getgeom(geom))
         _kernel_polygon!(polys, m, poly)
     end
     return _kernel_polygonal_type(m)(
-        polys, _kernel_extent(m, rk_interaction_bounds(m, mp)), nothing)
+        polys, _kernel_extent(m, rk_interaction_bounds(m, geom)), nothing)
 end
 
 # Whether a geometry of this trait holds its line and polygonal elements in
@@ -436,7 +397,7 @@ function RelatePointLocator(m::Manifold, geom; exact,
     lines = _kernel_line_type(m)[]
     polygons = _kernel_polygonal_type(m)[]
     trait = GI.trait(geom)
-    num_lines, num_polygons = _extract_elements!(m, points, vertex_degree, lines, polygons,
+    num_lines, num_polygons = _extract_elements!(m, (; points, vertex_degree, lines, polygons),
         !_holds_elements_in_place(trait), trait, geom)
     is_empty = isempty(points) && num_lines == 0 && num_polygons == 0
     # Java builds `lineBoundary` only when lines exist; an empty
@@ -459,68 +420,57 @@ function RelatePointLocator(m::Manifold, geom; exact,
         nothing)
 end
 
-# Whether polygonal elements are located through cached per-element
-# locators: prepared mode queries the interval-indexed locator (y-intervals
-# on the plane, lon-intervals on the sphere); the spherical unprepared arm
-# also goes through the cached per-element locator, in scan mode over its
-# kernel-space rings — the JTS shape too: Java's unprepared arm caches
+# Whether polygonal elements are located through cached per-element locators:
+# the interval-indexed one when prepared, and on the sphere always (in scan
+# mode over its kernel-space rings when unprepared), as Java caches
 # per-element SimplePointInAreaLocators in the same slot.
 _uses_poly_locators(::Manifold, is_prepared::Bool) = is_prepared
 _uses_poly_locators(::Spherical, is_prepared::Bool) = true
 
 has_boundary(loc::RelatePointLocator) = has_boundary(loc.line_boundary)
 
-#=
-Port of RelatePointLocator.extractElements + addPoint/addLine/addPolygonal:
-trait-dispatched traversal of the (possibly nested) collection structure.
-Returns the number of line and polygonal elements found. With `normalise`
-their kernel-space forms are appended to `lines`/`polygons` as well; without
-it (a geometry holding its elements in place) they are only counted.
+# Port of RelatePointLocator.extractElements + addPoint/addLine/addPolygonal:
+# trait-dispatched traversal of the (possibly nested) collection structure,
+# filling `into` (the points, endpoint degrees, lines and polygons under
+# construction) and returning the number of line and polygonal elements found.
+# Lines and polygons are only counted unless `normalise` is set. On a
+# collection of mixed element types the recursive call is dispatched at run
+# time, once per element.
+_extract_elements!(m, into, normalise::Bool, geom) =
+    _extract_elements!(m, into, normalise, GI.trait(geom), geom)
 
-For a collection whose elements have different types the recursive call is
-dispatched at run time, once per element. This is the one such dispatch in
-the locator, and it runs once, when the locator is built.
-=#
-_extract_elements!(m, points, vertex_degree, lines, polygons, normalise::Bool, geom) =
-    _extract_elements!(m, points, vertex_degree, lines, polygons, normalise, GI.trait(geom), geom)
-
-function _extract_elements!(m, points, vertex_degree, lines, polygons, normalise::Bool,
-        ::GI.PointTrait, geom)
+function _extract_elements!(m, into, normalise::Bool, ::GI.PointTrait, geom)
     GI.isempty(geom) && return (0, 0)
     #-- addPoint: normalized kernel points, as in LinearBoundary
-    push!(points, _to_kernel_point(m, geom))
+    push!(into.points, _to_kernel_point(m, geom))
     return (0, 0)
 end
-function _extract_elements!(m, points, vertex_degree, lines, polygons, normalise::Bool,
-        ::GI.AbstractCurveTrait, geom)
+function _extract_elements!(m, into, normalise::Bool, ::GI.AbstractCurveTrait, geom)
     GI.isempty(geom) && return (0, 0)
     #-- addLine (Java LinearRing extends LineString, hence AbstractCurve)
-    _add_line_endpoints!(vertex_degree, m, geom)
-    normalise && push!(lines, _kernel_line(m, geom))
+    _add_line_endpoints!(into.vertex_degree, m, geom)
+    normalise && push!(into.lines, _kernel_curve(_kernel_line_type(m), m, geom))
     return (1, 0)
 end
-function _extract_elements!(m, points, vertex_degree, lines, polygons, normalise::Bool,
+function _extract_elements!(m, into, normalise::Bool,
         trait::Union{GI.PolygonTrait, GI.MultiPolygonTrait}, geom)
     GI.isempty(geom) && return (0, 0)
     #-- addPolygonal: whole polygonal geometry kept as one element
-    normalise && push!(polygons, _kernel_polygonal(m, trait, geom))
+    normalise && push!(into.polygons, _kernel_polygonal(m, trait, geom))
     return (0, 1)
 end
-function _extract_elements!(m, points, vertex_degree, lines, polygons, normalise::Bool,
-        ::GI.AbstractGeometryCollectionTrait, geom)
+function _extract_elements!(m, into, normalise::Bool, ::GI.AbstractGeometryCollectionTrait, geom)
     GI.isempty(geom) && return (0, 0)
     #-- covers GeometryCollection, MultiPoint, MultiLineString
     num_lines = num_polygons = 0
     for g in GI.getgeom(geom)
-        nl, np = _extract_elements!(m, points, vertex_degree, lines, polygons,
-            normalise, g)::Tuple{Int, Int}
+        nl, np = _extract_elements!(m, into, normalise, g)::Tuple{Int, Int}
         num_lines += nl
         num_polygons += np
     end
     return (num_lines, num_polygons)
 end
-_extract_elements!(m, points, vertex_degree, lines, polygons, normalise::Bool,
-    ::GI.AbstractTrait, geom) = (0, 0)
+_extract_elements!(m, into, normalise::Bool, ::GI.AbstractTrait, geom) = (0, 0)
 
 """
     locate(loc::RelatePointLocator, src, p)
@@ -696,7 +646,8 @@ function locate_on_polygons(loc::RelatePointLocator, src, p, is_node::Bool,
         #-- are the normalised `loc.polygons`
         ael = loc.adj_edge_locator
         if ael === nothing
-            ael = _adjacent_edge_locator(loc.m, loc.polygons; exact = loc.exact)
+            ael = AdjacentEdgeLocator(loc.m, GI.GeometryCollection(loc.polygons);
+                exact = loc.exact)
             loc.adj_edge_locator = ael
         end
         return locate(ael, p)

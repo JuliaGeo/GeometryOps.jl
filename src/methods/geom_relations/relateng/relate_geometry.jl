@@ -28,15 +28,11 @@ geom_name(is_a::Bool) = is_a ? "A" : "B"
     RelateGeometryCore{M, E, BR, P, LOC}
 
 The part of a [`RelateGeometry`](@ref) whose type does not depend on the input
-geometry: the cached metadata (dimension analysis, emptiness, the flags
-derived from the geometry's trait), the element-id counter, and the lazily
-created unique points and [`RelatePointLocator`](@ref) (`LOC` is the locator
-type, a function of the manifold, `exact` and the boundary rule).
-
-It exists so that the [`TopologyComputer`](@ref) and the edge and node
-machinery behind it can read all of this through concretely typed fields
-while being compiled once per manifold, not once per pair of input geometry
-types. Everything that walks the geometry itself takes the `RelateGeometry`.
+geometry: the cached metadata, the element-id counter, and the lazily created
+unique points and [`RelatePointLocator`](@ref) (of type `LOC`). The
+[`TopologyComputer`](@ref) and the edge and node machinery read these through
+it, and so compile once per manifold rather than once per pair of input
+geometry types. Whatever walks the geometry itself takes the `RelateGeometry`.
 """
 mutable struct RelateGeometryCore{M <: Manifold, E, BR <: BoundaryNodeRule, P, LOC}
     const m::M
@@ -283,18 +279,13 @@ end
 
 #=
 The extent of a level from its (already cached) children, and the wrapper
-that stores it. Two cases, chosen by the children's element type so that the
-result type follows from the input type wherever the input type says enough:
-
-- Every child is a wrapper carrying a stored kernel extent — what this pass
-  produces for linework and polygons of `Float64` coordinates. Then the
-  level's extent has that type whatever the children are, even if there are
-  none (`_empty_kernel_extent`, the neutral element of the union), and the
-  level is always re-wrapped. The wrapper is built with its field
-  constructor, because the keyword constructors read their `Z`/`M` flags off
-  the first child.
-- Otherwise (children that carry no extent, or of types unknown until run
-  time) there may be no extent to store, and the level is returned as it is.
+that stores it. If the children's type says they carry a stored kernel extent
+(what this pass produces for linework and polygons of `Float64` coordinates),
+the level's extent has that type even with no children (`_empty_kernel_extent`)
+and the level is always re-wrapped, through the field constructor, since the
+keyword ones read `Z`/`M` off the first child. So the result type follows from
+the input type. Otherwise there may be no extent to store, and the level is
+returned as it is.
 =#
 function _union_child_extents(m::Manifold, children::Vector{C}) where {C}
     _carries_kernel_extent(m, C) || return _union_stored_extents(m, children)
@@ -304,6 +295,7 @@ function _union_child_extents(m::Manifold, children::Vector{C}) where {C}
     end
     return ext
 end
+#-- children in a non-`Vector` container (a comprehension over a static array)
 _union_child_extents(m::Manifold, children) = _union_stored_extents(m, children)
 
 _carries_kernel_extent(m::Manifold, ::Type{C}) where {C} =
@@ -494,12 +486,10 @@ function _get_locator(rg::RelateGeometry)
 end
 
 #=
-Node location on the geometry-independent core. A node of a polygonal
-geometry lies on its boundary (the isNode branch of
-`RelatePointLocator.locateWithDim`), which needs no locator at all; for any
-other geometry `locator` is the geometry's locator — the callers differ only
-in how they obtain it lazily (`_get_locator` here, where the geometry is at
-hand; `_node_locator` in the topology computer, where it is not).
+Node location on the core. A node of a polygonal geometry lies on its boundary
+(the isNode branch of `RelatePointLocator.locateWithDim`), which needs no
+locator; for any other geometry the callers differ only in how they get the
+locator (`_get_locator` here, `_node_locator` in the topology computer).
 =#
 @inline _is_polygonal_node(core::RelateGeometryCore) = core.is_polygonal
 @inline _polygonal_node_dimloc(core::RelateGeometryCore) =
@@ -628,15 +618,12 @@ Port of RelateGeometry.getEffectivePoints: the point elements which are not
 covered by an element of higher dimension. (This JTS version has no
 MAX_EFFECTIVE_POINTS cap; all points are checked.)
 
-Java returns a list of `Point` geometries, which the engine then converts
-and feeds to `computePoint` one by one. A list of point *geometries* has no
-concrete element type for a collection, and for a lone point it is an
-allocation per evaluation; the engine only ever wants their coordinates, in
-order, and may stop early. So the port is a traversal:
-`foreach_effective_point(f, rg)` calls `f` with the kernel point of each
-effective point element, in element order, until `f` returns `true`, and
-returns whether it did. Empty points are skipped (as the engine's loop did).
-`get_effective_points` collects them, for callers that want the list.
+Java returns a list of `Point` geometries. Such a list has no concrete element
+type for a collection, and the engine only wants the coordinates, in order,
+and may stop early. So the port is a traversal: `f` is called with the kernel
+point of each effective point element until it returns `true`, and whether it
+did is returned. Empty points are skipped. `get_effective_points` collects
+them.
 =#
 function foreach_effective_point(f::F, rg::RelateGeometry) where {F}
     check_covered = get_dimension_real(rg) > DIM_P
@@ -703,13 +690,10 @@ end
 
 #=
 The walk threads `num_polygonal`, the number of polygonal elements passed so
-far, and returns its new value: the index of a polygonal element is its
-position among the elements `RelatePointLocator` extracts (non-empty
-`Polygon`s and `MultiPolygon`s, in the same depth-first order), so that a
-segment string's `parent_polygonal` names the locator slot of its element.
-`listed` mirrors the locator's rule that an empty collection contributes no
-element. A polygon of any other polygon trait is not a polygonal element of
-the locator, and gets no index.
+far, and returns its new value, so that a segment string's `parent_polygonal`
+is the index `RelatePointLocator` gives the same element (non-empty `Polygon`s
+and `MultiPolygon`s, depth first). `listed` mirrors the locator's rule that an
+empty collection contributes no element.
 =#
 function _extract_segment_strings!(rg::RelateGeometry, is_a::Bool, ext_filter, geom,
         seg_strings, num_polygonal::Int32, listed::Bool)
@@ -916,13 +900,10 @@ In JTS this extends `BasicSegmentString`; here the coordinates are stored
 directly in `pts`. Segment indices are 1-based: segment `i` runs from
 `pts[i]` to `pts[i + 1]` (the Java equivalents are 0-based).
 
-`parent_polygonal` is the index of the ring's polygonal element among the
-polygonal elements of its input geometry (`NO_POLYGONAL` for a line, or for
-a ring of a polygon that is not one — see `_extract_segment_strings!`). JTS
-holds a reference to the element, and another to the input `RelateGeometry`;
-the index carries what the first was used for, and nothing reads the second,
-so the type depends on the kernel point type `P` alone and the whole edge
-machinery is compiled once per manifold.
+`parent_polygonal` is the index of the ring's polygonal element among those
+of its input geometry (`NO_POLYGONAL` if it has none), where JTS holds a
+reference to the element. The type depends on the kernel point type `P` alone,
+so the edge machinery is compiled once per manifold.
 """
 struct RelateSegmentString{P}
     is_a::Bool
