@@ -205,13 +205,14 @@ end
     #                           Spherical    Planar
     #   point inside             6  (25)      6  (25)
     #   point outside            2   (2)      2   (2)
-    #   polygon inside          17  (43)      8  (33)
-    #   polygon on the boundary 65  (91)     25  (49)
-    #   polygon outside         13  (13)      4   (5)
+    #   polygon inside          11  (43)      8  (33)
+    #   polygon on the boundary 47  (91)     25  (49)
+    #   polygon outside          7  (13)      4   (5)
     #
-    # Each budget sits between the two.
-    @testset "$(nameof(typeof(m)))" for (m, inside_budget, boundary_budget) in
-            ((Spherical(), 30, 80), (Planar(), 16, 40))
+    # Each budget sits between the two. The spherical polygon counts include
+    # no allocation for ring orientation, which is decided in place.
+    @testset "$(nameof(typeof(m)))" for (m, inside_budget, boundary_budget, outside_budget) in
+            ((Spherical(), 14, 56, 10), (Planar(), 12, 32, 4))
         prep = GO.prepare(GO.RelateNG(; manifold = m), california)
         point(lon, lat) = m isa Spherical ? usp(lon, lat) : (lon, lat)
         cell(lon, lat) = m isa Spherical ?
@@ -230,6 +231,6 @@ end
         @test allocs_per_call(() -> GO.relate_predicate(prep, GO.pred_contains(), outside), 1000) <= 12
         @test allocs_per_call(() -> GO.relate_predicate(prep, GO.pred_intersects(), cell_in), 1000) <= inside_budget
         @test allocs_per_call(() -> GO.relate_predicate(prep, GO.pred_intersects(), cell_edge), 1000) <= boundary_budget
-        @test allocs_per_call(() -> GO.relate_predicate(prep, GO.pred_intersects(), cell_out), 1000) <= 20
+        @test allocs_per_call(() -> GO.relate_predicate(prep, GO.pred_intersects(), cell_out), 1000) <= outside_budget
     end
 end
