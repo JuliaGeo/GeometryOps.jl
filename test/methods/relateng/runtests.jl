@@ -23,5 +23,6 @@ using SafeTestsets
 @safetestset "Allocations and type stability" begin include("allocations.jl") end
 @safetestset "Typed storage" begin include("typed_storage.jl") end
 @safetestset "Prepared geometry under concurrent queries" begin include("prepared_concurrency.jl") end
+@safetestset "Point-in-area index threshold" begin include("point_in_area_threshold.jl") end
 # Further files appended here as tasks land:
 # ...

@@ -338,7 +338,10 @@ bnRule)`; the manifold/`exact` parameters are the only additions (consistent
 with [`AdjacentEdgeLocator`](@ref)). As in JTS, prepared mode swaps the
 per-polygon `SimplePointInAreaLocator` ring loop for a cached
 [`IndexedPointInAreaLocator`](@ref) (indexed_point_in_area.jl), created
-lazily on the first use per polygonal element (Task 22); unprepared planar
+lazily on the first use per polygonal element (Task 22), or by `prepare`.
+Unlike JTS, an element that is not to have an index
+(`_indexes_point_in_area`: a small one, on the plane) is scanned in prepared
+mode too; unprepared planar
 mode scans the rings directly on every query, while the spherical path
 caches a per-element locator in both modes (its kernel-space ring cache is
 what makes queries conversion-free). Repeated point location against one
@@ -680,10 +683,17 @@ end
 # ...or it is `polygonal`, the geometry itself or its normalised form.
 function _locate_in_polygonal(loc::RelatePointLocator, polygonal, p, index::Int)
     if _uses_poly_locators(loc.m, loc.is_prepared)
-        return locate(_get_poly_locator(loc, polygonal, index), p)
+        pia = _get_poly_locator(loc, polygonal, index)
+        _scans_geometry(pia) || return locate(pia, p)
     end
     return _locate_point_in_polygonal(loc.m, p, GI.trait(polygonal), polygonal; exact = loc.exact)
 end
+
+# A planar element below the index threshold has a locator without an index,
+# and is scanned as in unprepared mode. A spherical locator without one scans
+# its own kernel-space rings.
+_scans_geometry(pia::IndexedPointInAreaLocator{<:Planar}) = _pia_index(pia) === nothing
+_scans_geometry(::IndexedPointInAreaLocator) = false
 
 @noinline _throw_no_element_source() = throw(ArgumentError(
     "RelatePointLocator: this geometry holds its polygonal element in place, " *
@@ -723,12 +733,42 @@ _build_poly_locator!(loc::RelatePointLocator, ::Nothing, index::Int) =
 _build_poly_locator!(loc::RelatePointLocator, polygonal, index::Int) =
     _get_poly_locator(loc, polygonal, index)
 
+#-- an index is built in prepared mode, for an element that is to have one
+#-- (`_indexes_point_in_area`); a one-shot query cannot amortize it
 _new_poly_locator(m::Manifold, geom, is_prepared::Bool; exact) =
-    IndexedPointInAreaLocator(m, geom; exact)
-#-- the spherical unprepared arm stays in scan mode: a one-shot query
-#-- cannot amortize the lon-interval index + pole-anchor build
-_new_poly_locator(m::Spherical, geom, is_prepared::Bool; exact) =
-    IndexedPointInAreaLocator(m, geom; exact, indexed = is_prepared)
+    IndexedPointInAreaLocator(m, geom; exact,
+        indexed = is_prepared && _indexes_point_in_area(m, geom))
+
+#=
+Whether a prepared polygonal element gets a point-in-area index, or is located
+by the ring scan: the one place that decides, per element. The rule is a size
+threshold, the element's number of stored points (`GI.npoint`, all rings of
+all its polygons, closing points included). The count is per element because
+the index is: one tree over every ring of a `Polygon` or `MultiPolygon`. JTS
+indexes every prepared element. The threshold is not the edge-pair one
+(`GEOMETRYOPS_NO_OPTIMIZE_EDGEINTERSECT_NUMVERTS`), which is the crossover of
+a different operation. Measured on Julia 1.13, Apple M-series, regular and
+star-shaped rings:
+
+- `Planar`, 64 points: the indexed lookup and the ring scan take the same
+  time at 32 points (41 ns); the scan is faster below, and always faster for a
+  vertex or a point outside the extent. At 64 the index is 1.5 times faster
+  (44 against 68 ns) and repays its build (1 µs) in about 40 lookups; that
+  ratio holds up to 1024 points (about 24 lookups).
+- `Spherical`, always: the indexed lookup is faster at every size (0.1 µs
+  against 0.46 µs at 4 points, 0.53 at 6, 0.87 at 16, 2.4 at 64), and in
+  general position its build (1 to 3 µs for a small ring) is repaid in about
+  two lookups. The build takes 15 to 30 µs when an edge lies along a meridian
+  or two vertices share one (a longitude/latitude box, a regular cell): that
+  is the exact-arithmetic fallback of locating the pole, which is for the
+  kernel's floating-point filter to remove, not for a threshold to avoid.
+=#
+const _PIA_INDEX_MIN_POINTS_PLANAR = 64
+const _PIA_INDEX_MIN_POINTS_SPHERICAL = 0
+_pia_index_min_points(::Planar) = _PIA_INDEX_MIN_POINTS_PLANAR
+_pia_index_min_points(::Spherical) = _PIA_INDEX_MIN_POINTS_SPHERICAL
+_indexes_point_in_area(m::Manifold, polygonal) =
+    GI.npoint(polygonal) >= _pia_index_min_points(m)
 
 #=
 Port of the SimplePointInAreaLocator logic used by `locateOnPolygonal`

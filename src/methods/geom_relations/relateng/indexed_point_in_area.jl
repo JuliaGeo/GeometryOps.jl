@@ -228,13 +228,18 @@ end
 
 # The index a locator on manifold `M` holds, narrowed from the field union so
 # each manifold compiles only its own tree search; `nothing` when none was
-# built (an empty element, or spherical scan mode).
+# built (an empty element, or a locator built with `indexed = false`).
 @inline _pia_index(loc::IndexedPointInAreaLocator{<:Planar}) =
     (index = loc.index; index isa _PIAIndex ? index : nothing)
 @inline _pia_index(loc::IndexedPointInAreaLocator{<:Spherical}) =
     (index = loc.index; index isa _SphPIAIndex ? index : nothing)
 
-function IndexedPointInAreaLocator(m::Planar, geom; exact)
+# With `indexed = false` a planar locator holds nothing: it only records that
+# its element is to be scanned directly, which its owner does with the
+# geometry (`_scans_geometry`), and `locate` on it is not meaningful.
+function IndexedPointInAreaLocator(m::Planar, geom; exact, indexed::Bool = true)
+    indexed || return IndexedPointInAreaLocator(m, exact, nothing, _SphPolyRings[],
+        _SPH_SOUTH_POLE, LOC_EXTERIOR)
     exts = _PIAExtent[]
     segs = _PIASegment[]
     n = GI.npoint(geom)

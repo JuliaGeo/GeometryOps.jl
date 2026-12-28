@@ -68,7 +68,10 @@ same_slots(x, y) = x[1] === y[1] && x[2] === y[2] && x[3] === y[3] &&
     qs = queries()
 
     @testset "prepare fills every lazy cache" begin
-        for a in (MULTILINE, MIXED, POLY_COLLECTION, POINTS, square(0.0, 0.0, 10.0),
+        # elements on both sides of the point-in-area index threshold
+        big = GI.Polygon([[[(5.0 + 4cos(t), 5.0 + 4sin(t)) for t in range(0, 2pi; length = 101)[1:100]]..., (9.0, 5.0)]])
+        for a in (MULTILINE, MIXED, POLY_COLLECTION, POINTS, square(0.0, 0.0, 10.0), big,
+                GI.GeometryCollection([big, square(10.0, 0.0, 10.0)]),
                 GI.MultiPolygon([square(0.0, 0.0, 10.0), square(12.0, 0.0, 5.0)]))
             prep = GO.prepare(alg, a)
             loc = prep.geom_a.core.locator
