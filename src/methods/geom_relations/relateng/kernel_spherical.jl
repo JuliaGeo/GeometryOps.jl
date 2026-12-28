@@ -134,6 +134,14 @@ end
 # Ingest spherical points through `_spherical_kernel_point`, matching extent conversion.
 _kernel_point_type(::Spherical) = UnitSphericalPoint{Float64}
 @inline _to_kernel_point(::Spherical, p) = _spherical_kernel_point(p)
+# The kernel extent (see kernel.jl): a 3D box around unit-sphere coordinates.
+_kernel_extent_type(::Spherical) = Extents.Extent{(:X, :Y, :Z), NTuple{3, NTuple{2, Float64}}}
+_kernel_point_is3d(::Spherical) = true
+@inline _kernel_extent(::Spherical, ext::Extents.Extent) = Extents.Extent(
+    X = (Float64(ext.X[1]), Float64(ext.X[2])), Y = (Float64(ext.Y[1]), Float64(ext.Y[2])),
+    Z = (Float64(ext.Z[1]), Float64(ext.Z[2])))
+_empty_kernel_extent(::Spherical) =
+    Extents.Extent(X = (Inf, -Inf), Y = (Inf, -Inf), Z = (Inf, -Inf))
 
 @inline _widen(lo, hi) = (prevfloat(lo, 4), nextfloat(hi, 4))
 

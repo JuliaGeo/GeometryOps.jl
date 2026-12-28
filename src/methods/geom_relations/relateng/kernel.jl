@@ -323,6 +323,23 @@ live in kernel_spherical.jl next to `_spherical_kernel_point`.
 _kernel_point_type(::Planar) = Tuple{Float64, Float64}
 @inline _to_kernel_point(::Planar, p) = _node_point(p)
 
+#=
+The kernel's own extent type: the type of the interaction bounds the kernel
+computes for `Float64` coordinates (2D on the plane, 3D on the sphere), and of
+every extent the engine stores on a structure whose type must not depend on
+the input geometry. `_kernel_extent(m, ext)` converts any extent holding the
+kernel's dimensions to it (a user-stored extent may have integer bounds, or a
+`Z` range the planar kernel never reads). `_empty_kernel_extent(m)` is the
+neutral element of `Extents.union`, which intersects nothing: the extent of
+no elements. `_kernel_point_is3d(m)` is whether kernel points have a third
+coordinate.
+=#
+_kernel_extent_type(::Planar) = Extents.Extent{(:X, :Y), NTuple{2, NTuple{2, Float64}}}
+_kernel_point_is3d(::Planar) = false
+@inline _kernel_extent(::Planar, ext::Extents.Extent) = Extents.Extent(
+    X = (Float64(ext.X[1]), Float64(ext.X[2])), Y = (Float64(ext.Y[1]), Float64(ext.Y[2])))
+_empty_kernel_extent(::Planar) = Extents.Extent(X = (Inf, -Inf), Y = (Inf, -Inf))
+
 # Manifold-aware counterpart of `_node_points` (identical to it on the planar
 # path): a curve's coordinates as a `Vector` of kernel points.
 function _to_kernel_points(m::Manifold, geom)
