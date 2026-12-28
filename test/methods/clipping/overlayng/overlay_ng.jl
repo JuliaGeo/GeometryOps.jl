@@ -963,11 +963,19 @@ end
     #-- the elision is structural, not a timing accident: an areal target builds
     #-- neither the locator nor the point map and returns an empty point list; a
     #-- point target skips the output-type copy of the non-point input, and gets
-    #-- the shared empty component list back by identity
+    #-- empty component lists back — typed as every other path's are
     @test isempty(GO._mixed_points(Planar(), Tuple{Float64, Float64}, Pts, A, 2, true,
                                    mpoly; exact = EX))
     let (pc, lc) = GO._mixed_components(Planar(), Tuple{Float64, Float64}, A, 2, mpt)
-        @test pc === GO._NO_COMPONENTS && lc === GO._NO_COMPONENTS
+        @test isempty(pc) && isempty(lc)
+    end
+    for T in (Tuple{Float64, Float64}, GO.UnitSpherical.UnitSphericalPoint{Float64}),
+            (geom, dim) in ((A, 2), (GI.LineString([(0.0, 0.0), (1.0, 1.0)]), 1)),
+            target in (nothing, mpt)
+        m = T <: Tuple ? Planar() : Spherical()
+        pc, lc = @inferred GO._mixed_components(m, T, geom, dim, target)
+        @test pc isa Vector{GO._result_poly_type(T)} && lc isa Vector{GO._result_line_type(T)}
+        @test length(pc) + length(lc) == (target === nothing ? 1 : 0)
     end
 
     #-- end to end, in allocations rather than wall clock (CI runs under

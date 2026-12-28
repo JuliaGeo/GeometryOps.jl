@@ -386,43 +386,31 @@ _target_is_empty(::Union{GI.LineStringTrait, GI.MultiLineStringTrait}, polys, li
 _target_is_empty(::Union{GI.PointTrait, GI.MultiPointTrait}, polys, lines, points) =
     isempty(points)
 
-# The component lists are already concrete `Vector`s on every path but one: the
-# mixed-point path substitutes `_NO_COMPONENTS` (`Any[]`) for the dimension its
-# non-point input does not have, and that is always empty.
-@inline _typed(::Type{T}, v::Vector{T}) where {T} = v
-@inline _typed(::Type{T}, v) where {T} = T[c for c in v]
-
 # Assemble the targeted result. `nothing` is the untargeted assembler and, like
 # it, requires at least one component; the six trait methods are total.
 #
-# The output point type is read off `points`, which is the one argument every
-# path supplies as a concretely-typed `Vector{T}` (the other two may be the
-# shared untyped `_NO_COMPONENTS`).
-_target_result(::Nothing, polys, lines, points::Vector{T}) where {T} =
+# Every path supplies all three component lists concretely typed: `polys` is a
+# `Vector{_result_poly_type(T)}`, `lines` a `Vector{_result_line_type(T)}` and
+# `points` a `Vector{T}` — an empty one where the path produces none.
+_target_result(::Nothing, polys::Vector, lines::Vector, points::Vector{T}) where {T} =
     _create_result_geometry(T, polys, lines, points)
 
-_target_result(::GI.PolygonTrait, polys, lines, points::Vector{T}) where {T} =
-    _typed(_result_poly_type(T), polys)
-_target_result(::GI.LineStringTrait, polys, lines, points::Vector{T}) where {T} =
-    _typed(_result_line_type(T), lines)
-_target_result(::GI.PointTrait, polys, lines, points::Vector{T}) where {T} =
+_target_result(::GI.PolygonTrait, polys::Vector, lines::Vector, points::Vector) = polys
+_target_result(::GI.LineStringTrait, polys::Vector, lines::Vector, points::Vector) = lines
+_target_result(::GI.PointTrait, polys::Vector, lines::Vector, points::Vector{T}) where {T} =
     _result_point_type(T)[GI.Point(p) for p in points]
 
 #-- the wrapper constructors read `first(geom)` to detect their element type, so
 #-- an empty multi-geometry has to come from `_empty_geom`'s raw typed constructor
-_target_result(::GI.MultiPolygonTrait, polys, lines, points::Vector{T}) where {T} =
-    (v = _typed(_result_poly_type(T), polys); isempty(v) ? _empty_geom(T, 2) : GI.MultiPolygon(v))
-_target_result(::GI.MultiLineStringTrait, polys, lines, points::Vector{T}) where {T} =
-    (v = _typed(_result_line_type(T), lines); isempty(v) ? _empty_geom(T, 1) : GI.MultiLineString(v))
-_target_result(::GI.MultiPointTrait, polys, lines, points::Vector{T}) where {T} =
+_target_result(::GI.MultiPolygonTrait, polys::Vector, lines::Vector, points::Vector{T}) where {T} =
+    isempty(polys) ? _empty_geom(T, 2) : GI.MultiPolygon(polys)
+_target_result(::GI.MultiLineStringTrait, polys::Vector, lines::Vector, points::Vector{T}) where {T} =
+    isempty(lines) ? _empty_geom(T, 1) : GI.MultiLineString(lines)
+_target_result(::GI.MultiPointTrait, polys::Vector, lines::Vector, points::Vector{T}) where {T} =
     isempty(points) ? _empty_geom(T, 0) : GI.MultiPoint(points)
 
 _empty_target_result(::Type{T}, t) where {T} =
     _target_result(t, _result_poly_type(T)[], _result_line_type(T)[], T[])
-
-# Empty component lists, for the dimensions a path does not produce at all.
-# Shared and never mutated — `_target_result` wraps but does not take ownership.
-const _NO_COMPONENTS = Any[]
 
 _empty_dim_result(::Type{T}, target, dim::Integer) where {T} =
     target === nothing ? _empty_geom(T, dim) : _empty_target_result(T, target)
@@ -430,10 +418,15 @@ _empty_dim_result(::Type{T}, target, dim::Integer) where {T} =
 # The shared result tail of the three overlay paths: assemble the targeted
 # result, falling back to the empty geometry of the OGC result dimension. Only
 # `_extract_result` needs more than this — it interposes the full-sphere check.
-function _dimensional_result(target, dim::Integer, polys, lines, points::Vector{T}) where {T}
+function _dimensional_result(target, dim::Integer, polys::Vector, lines::Vector,
+        points::Vector{T}) where {T}
     _target_is_empty(target, polys, lines, points) && return _empty_dim_result(T, target, dim)
     return _target_result(target, polys, lines, points)
 end
+
+# A path that produces only points.
+_dimensional_result(target, dim::Integer, points::Vector{T}) where {T} =
+    _dimensional_result(target, dim, _result_poly_type(T)[], _result_line_type(T)[], points)
 
 # ## Empty / full-sphere handling
 
