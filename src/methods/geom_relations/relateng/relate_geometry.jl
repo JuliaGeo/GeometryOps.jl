@@ -28,8 +28,7 @@ geom_name(is_a::Bool) = is_a ? "A" : "B"
     RelateGeometryCore{M, E, BR, P, LOC}
 
 The part of a [`RelateGeometry`](@ref) whose type does not depend on the input
-geometry: the cached metadata, the element-id counter, and the lazily created
-unique points and [`RelatePointLocator`](@ref) (of type `LOC`). The
+geometry: the cached metadata and the lazily created unique points and [`RelatePointLocator`](@ref) (of type `LOC`). The
 [`TopologyComputer`](@ref) and the edge and node machinery read these through
 it, and so compile once per manifold rather than once per pair of input
 geometry types. Whatever walks the geometry itself takes the `RelateGeometry`.
@@ -54,9 +53,6 @@ mutable struct RelateGeometryCore{M <: Manifold, E, BR <: BoundaryNodeRule, P, L
     # Java `isSelfNodingRequired()`, a function of the geometry's trait and
     # the flags above
     const is_self_noding_required::Bool
-    # id counter for extracted elements (Java `elementId`); never reset, so
-    # repeated extraction (prepared mode) keeps producing distinct ids.
-    element_id::Int32
     # lazy caches. `P` is the manifold's kernel point type (Phase 3): the
     # coordinate type of every node point and segment-string vertex.
     unique_points::Union{Nothing, Set{P}}
@@ -130,7 +126,7 @@ function RelateGeometry(m::Manifold, geom; exact,
         m, exact, is_prepared, boundary_rule,
         dim, has_points, has_lines, has_areas, is_line_zero_len, is_geom_empty,
         is_polygonal, is_polygonal_empty, is_self_noding,
-        Int32(0), nothing, nothing)
+        nothing, nothing)
     #-- an empty geometry has no extent; its `X` is the kernel's extent type,
     #-- which is also what a non-empty one of `Float64` coordinates has
     X = extent === nothing ? _kernel_extent_type(m) : typeof(extent)
@@ -684,19 +680,29 @@ function extract_segment_strings(rg::RelateGeometry, is_a::Bool, ext_filter)
     #-- NestedLoop enumerator) stay statically dispatched, for any input
     #-- geometry type
     seg_strings = Vector{RelateSegmentString{_kernel_point_type(rg.m)}}()
-    _extract_segment_strings!(rg, is_a, ext_filter, rg.geom, seg_strings, Int32(0), true)
+    _extract_segment_strings!(rg, is_a, ext_filter, rg.geom, seg_strings,
+        (Int32(0), Int32(0)), true)
     return seg_strings
 end
 
 #=
-The walk threads `num_polygonal`, the number of polygonal elements passed so
-far, and returns its new value, so that a segment string's `parent_polygonal`
-is the index `RelatePointLocator` gives the same element (non-empty `Polygon`s
-and `MultiPolygon`s, depth first). `listed` mirrors the locator's rule that an
-empty collection contributes no element.
+The walk threads two counts and returns their new values. Both start at zero
+on every extraction, and the walk writes nothing to `rg`, so one geometry can
+be extracted from several tasks at once (a prepared geometry is re-extracted
+by every self-noding evaluation).
+
+- `num_polygonal`, the number of polygonal elements passed so far, so that a
+  segment string's `parent_polygonal` is the index `RelatePointLocator` gives
+  the same element (non-empty `Polygon`s and `MultiPolygon`s, depth first).
+  `listed` mirrors the locator's rule that an empty collection contributes no
+  element.
+- `element_id`, the number of non-empty atomic elements passed so far (Java
+  `elementId`): a segment string's `id`. It counts the elements an extent
+  filter skips too, so an element has the same id in every extraction.
 =#
 function _extract_segment_strings!(rg::RelateGeometry, is_a::Bool, ext_filter, geom,
-        seg_strings, num_polygonal::Int32, listed::Bool)
+        seg_strings, counts::Tuple{Int32, Int32}, listed::Bool)
+    num_polygonal, element_id = counts
     trait = GI.trait(geom)
     # Java iterates getGeometryN over getNumGeometries: for an atomic
     # geometry that yields the geometry itself.
@@ -709,9 +715,9 @@ function _extract_segment_strings!(rg::RelateGeometry, is_a::Bool, ext_filter, g
             num_polygonal += Int32(1)
             parent_polygonal = num_polygonal
         end
-        _extract_segment_strings_from_atomic!(rg, is_a, geom, parent_polygonal,
-            ext_filter, seg_strings, elem_ext)
-        return num_polygonal
+        element_id = _extract_segment_strings_from_atomic!(rg, is_a, geom,
+            parent_polygonal, element_id, ext_filter, seg_strings, elem_ext)
+        return (num_polygonal, element_id)
     end
 
     listed = listed && !GI.isempty(geom)
@@ -723,51 +729,55 @@ function _extract_segment_strings!(rg::RelateGeometry, is_a::Bool, ext_filter, g
             parent_polygonal = num_polygonal
         end
         for g in GI.getgeom(geom)
-            _extract_segment_strings_from_atomic!(rg, is_a, g, parent_polygonal,
-                ext_filter, seg_strings, missing)
+            element_id = _extract_segment_strings_from_atomic!(rg, is_a, g,
+                parent_polygonal, element_id, ext_filter, seg_strings, missing)
         end
-        return num_polygonal
+        return (num_polygonal, element_id)
     end
     # Java `instanceof GeometryCollection` covers the Multi* types too.
     for g in GI.getgeom(geom)
-        num_polygonal = _extract_segment_strings!(rg, is_a, ext_filter, g, seg_strings,
-            num_polygonal, listed)::Int32
+        num_polygonal, element_id = _extract_segment_strings!(rg, is_a, ext_filter, g,
+            seg_strings, (num_polygonal, element_id), listed)::Tuple{Int32, Int32}
     end
-    return num_polygonal
+    return (num_polygonal, element_id)
 end
 
+# Extracts the atomic element `geom`, the one after `element_id` elements, and
+# returns the count including it (unchanged if `geom` is empty).
 function _extract_segment_strings_from_atomic!(rg::RelateGeometry, is_a::Bool, geom,
-        parent_polygonal::Int32, ext_filter, seg_strings, elem_ext = missing)
-    GI.isempty(geom) && return nothing
+        parent_polygonal::Int32, element_id::Int32, ext_filter, seg_strings,
+        elem_ext = missing)
+    GI.isempty(geom) && return element_id
+    element_id += Int32(1)
     if ext_filter !== nothing
         if elem_ext === missing
             elem_ext = rk_interaction_bounds(rg.m, geom)
         end
-        !Extents.intersects(ext_filter, elem_ext) && return nothing
+        !Extents.intersects(ext_filter, elem_ext) && return element_id
     end
 
-    core = rg.core
-    core.element_id += Int32(1)
     trait = GI.trait(geom)
     if trait isa GI.AbstractCurveTrait
-        pts = _to_kernel_points(core.m, geom)
-        ss = _rss_create_line(pts, is_a, core.element_id)
+        pts = _to_kernel_points(rg.m, geom)
+        ss = _rss_create_line(pts, is_a, element_id)
         push!(seg_strings, ss)
     elseif trait isa GI.AbstractPolygonTrait
         #-- the exterior ring's extent is the element extent (for an invalid
         #-- polygon with a hole outside its shell it is a superset, which can
         #-- only under-prune — extracted non-interacting edges are harmless)
         _extract_ring_to_segment_string!(rg, is_a, GI.getexterior(geom), 0, ext_filter,
-            parent_polygonal, seg_strings, elem_ext)
+            parent_polygonal, element_id, seg_strings, elem_ext)
         for (i, hole) in enumerate(GI.gethole(geom))
-            _extract_ring_to_segment_string!(rg, is_a, hole, i, ext_filter, parent_polygonal, seg_strings)
+            _extract_ring_to_segment_string!(rg, is_a, hole, i, ext_filter,
+                parent_polygonal, element_id, seg_strings)
         end
     end
-    return nothing
+    return element_id
 end
 
 function _extract_ring_to_segment_string!(rg::RelateGeometry, is_a::Bool, ring, ring_id::Integer,
-        ext_filter, parent_polygonal::Int32, seg_strings, ring_ext = missing)
+        ext_filter, parent_polygonal::Int32, element_id::Int32, seg_strings,
+        ring_ext = missing)
     GI.isempty(ring) && return nothing
     if ext_filter !== nothing
         if ring_ext === missing
@@ -780,7 +790,7 @@ function _extract_ring_to_segment_string!(rg::RelateGeometry, is_a::Bool, ring, 
     require_cw = ring_id == 0
     pts = _to_kernel_points(rg.m, ring)
     pts = _orient_ring(rg.m, pts, require_cw, ring_id != 0; exact = rg.exact)
-    ss = _rss_create_ring(pts, is_a, rg.core.element_id, ring_id, parent_polygonal)
+    ss = _rss_create_ring(pts, is_a, element_id, ring_id, parent_polygonal)
     push!(seg_strings, ss)
     return nothing
 end
