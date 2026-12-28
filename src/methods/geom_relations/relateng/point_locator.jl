@@ -644,15 +644,19 @@ function locate_on_polygons(loc::RelatePointLocator, src, p, is_node::Bool,
     elseif num_bdy > 1
         #-- more than one polygonal element: a collection, whose elements
         #-- are the normalised `loc.polygons`
-        ael = loc.adj_edge_locator
-        if ael === nothing
-            ael = AdjacentEdgeLocator(loc.m, GI.GeometryCollection(loc.polygons);
-                exact = loc.exact)
-            loc.adj_edge_locator = ael
-        end
-        return locate(ael, p)
+        return locate(_get_adj_edge_locator(loc), p)
     end
     return LOC_EXTERIOR
+end
+
+function _get_adj_edge_locator(loc::RelatePointLocator)
+    ael = loc.adj_edge_locator
+    if ael === nothing
+        ael = AdjacentEdgeLocator(loc.m, GI.GeometryCollection(loc.polygons);
+            exact = loc.exact)
+        loc.adj_edge_locator = ael
+    end
+    return ael
 end
 
 # Port of RelatePointLocator.locateOnPolygonal: Java dispatches to a
@@ -696,6 +700,28 @@ function _get_poly_locator(loc::RelatePointLocator, polygonal, index::Int)
     end
     return locator
 end
+
+#=
+Create everything the locator would otherwise create on first use: the
+per-element locators and, where a point can lie on more than one polygonal
+boundary, the adjacent-edge locator. `prepare` calls this so that no query on
+a prepared geometry writes to the locator, which is what lets several tasks
+query it at once. `src` is the geometry the locator was built from.
+=#
+function _build_lazy_locators!(loc::RelatePointLocator, src)
+    if _uses_poly_locators(loc.m, loc.is_prepared)
+        polygonal = _inplace_polygonal(src)
+        for index in 1:loc.num_polygons
+            _build_poly_locator!(loc, polygonal, index)
+        end
+    end
+    loc.num_polygons > 1 && _get_adj_edge_locator(loc)
+    return loc
+end
+_build_poly_locator!(loc::RelatePointLocator, ::Nothing, index::Int) =
+    _get_poly_locator(loc, loc.polygons[index], index)
+_build_poly_locator!(loc::RelatePointLocator, polygonal, index::Int) =
+    _get_poly_locator(loc, polygonal, index)
 
 _new_poly_locator(m::Manifold, geom, is_prepared::Bool; exact) =
     IndexedPointInAreaLocator(m, geom; exact)

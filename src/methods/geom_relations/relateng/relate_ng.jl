@@ -636,8 +636,8 @@ mode" of JTS `RelateNG.prepare`). Holds:
   from it under a different `alg` (`geom_a` below caches `alg`'s manifold's
   extents, so it cannot serve another),
 - `geom_a`: the A-side [`RelateGeometry`](@ref), constructed with
-  `is_prepared = true` and with its lazy locator/unique-points caches
-  forced,
+  `is_prepared = true` and with every lazy cache (the point locator, its
+  per-element and adjacent-edge locators, the unique points) forced,
 - `segs_a`: the A segment strings, extracted once *without* an
   interaction-envelope filter so they serve any B geometry,
 - `edge_tree`: the prebuilt segment index over `segs_a` (`_relate_edge_index`,
@@ -648,10 +648,11 @@ mode" of JTS `RelateNG.prepare`). Holds:
 Construct with [`prepare`](@ref); evaluate with [`relate`](@ref) /
 [`relate_predicate`](@ref).
 
-!!! warning
-    Not safe for concurrent use: self-noding evaluations mutate the held
-    `RelateGeometry` (edge re-extraction, element-id counter). Use one
-    `PreparedRelate` per thread.
+A `PreparedRelate` is not written to after `prepare` returns: every cache an
+evaluation reads is built there, and each evaluation keeps its working state
+to itself. Several tasks may therefore query one `PreparedRelate` at the same
+time, each with its own predicate object (a `TopologyPredicate` accumulates
+the state of one evaluation).
 """
 struct PreparedRelate{ALG <: RelateNG, G, RG <: RelateGeometry,
         SS <: AbstractVector{<:RelateSegmentString}, T <: Union{Nothing, RTree}}
@@ -681,7 +682,9 @@ eagerly:
 
 - the [`RelatePointLocator`](@ref) — the prepared flag selects the
   per-polygonal-element [`IndexedPointInAreaLocator`](@ref) caches, as in
-  Java (see `point_locator.jl` / `indexed_point_in_area.jl`);
+  Java (see `point_locator.jl` / `indexed_point_in_area.jl`) — together
+  with those per-element locators and, for a collection of several polygonal
+  elements, its `AdjacentEdgeLocator`, which Java creates on first use;
 - the unique-point set, when `a` has effective dimension P (the only case
   the P/P fast path consults it);
 - the A segment strings, extracted ONCE **without** an interaction-envelope
@@ -734,8 +737,9 @@ function prepare(alg::RelateNG, a;
     segs_a = extract_segment_strings(geom_a, GEOM_A, nothing)
     edge_tree = _build_prepared_edge_index(m, alg.accelerator, segs_a)
     validate && _validate_ring_crossings(m, alg.exact, geom_a.geom, segs_a, edge_tree)
-    #-- force the lazy caches that repeated evaluations reuse
-    _get_locator(geom_a)
+    #-- force every lazy cache that an evaluation could otherwise fill, so
+    #-- that no query writes to the prepared geometry
+    _build_lazy_locators!(_get_locator(geom_a), geom_a.geom)
     get_dimension_real(geom_a) == DIM_P && get_unique_points(geom_a)
     return PreparedRelate(alg, a, geom_a, segs_a, edge_tree)
 end
@@ -889,7 +893,7 @@ function _extracted_ring(@nospecialize(geom), ss::RelateSegmentString)
 end
 
 # The `remaining`-th non-empty atomic element of `geom` in extraction order —
-# the walk of `_extract_segment_strings!`, whose `element_id` counter ticks
+# the walk of `_extract_segment_strings!`, whose `element_id` count ticks
 # once per non-empty atomic element (collections, including Multi* types,
 # recurse). Returns `(element_or_nothing, remaining_after)`.
 function _nth_atomic_element(@nospecialize(geom), remaining::Int)
