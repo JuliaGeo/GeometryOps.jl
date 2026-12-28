@@ -21,5 +21,6 @@ using SafeTestsets
 @safetestset "Spherical preparation reuse" begin include("preparation_reuse.jl") end
 @safetestset "LibGEOS differential fuzz" begin include("fuzz.jl") end
 @safetestset "Allocations and type stability" begin include("allocations.jl") end
+@safetestset "Typed storage" begin include("typed_storage.jl") end
 # Further files appended here as tasks land:
 # ...
