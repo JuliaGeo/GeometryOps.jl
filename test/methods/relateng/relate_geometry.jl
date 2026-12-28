@@ -140,6 +140,12 @@ end
         # For a P-dimension geometry all points are returned unfiltered.
         mp = GI.MultiPoint([(0.0, 0.0), (5.0, 5.0)])
         @test length(GO.get_effective_points(relate_geom(mp))) == 2
+        # A lone point is its own effective point, inferably.
+        for pt in (GI.Point(1.0, 2.0), (1.0, 2.0))
+            eff_pt = @inferred GO.get_effective_points(relate_geom(pt))
+            @test isconcretetype(eltype(eff_pt))
+            @test GO._tuple_point(only(eff_pt)) == (1.0, 2.0)
+        end
     end
 end
 

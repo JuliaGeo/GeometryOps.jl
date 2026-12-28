@@ -276,12 +276,7 @@ function RelatePointLocator(m::Manifold, geom; exact,
     #-- init(geom)
     P = _kernel_point_type(m)
     points = Set{P}()
-    lines = Any[]
-    polygons = Any[]
-    _extract_elements!(m, points, lines, polygons, geom)
-    # Recover concrete element types for homogeneous collections.
-    lines = identity.(lines)
-    polygons = identity.(polygons)
+    lines, polygons = _locator_elements!(m, points, GI.trait(geom), geom)
     # Java caches `isEmpty = geom.isEmpty()` (recursive emptiness); since
     # `extractElements` skips empty elements, the input is recursively empty
     # iff nothing was extracted.
@@ -306,6 +301,57 @@ function RelatePointLocator(m::Manifold, geom; exact,
 end
 
 has_boundary(loc::RelatePointLocator) = has_boundary(loc.line_boundary)
+
+# The element collections of `geom`: fills `points` and returns `(lines,
+# polygons)`. A lone point, curve or polygonal geometry is its own single
+# element, so its storage types follow from the geometry type alone
+# (`_locator_storage_types`) and the locator type is inferable — this is the
+# per-call B side of every prepared query. Collections go through the generic
+# traversal, whose element types are only known at run time.
+function _locator_elements!(m, points, ::GI.PointTrait, geom)
+    GI.isempty(geom) || push!(points, _to_kernel_point(m, geom))
+    return Any[], Any[]
+end
+function _locator_elements!(m, points, ::GI.AbstractCurveTrait, geom)
+    lines = typeof(geom)[]
+    GI.isempty(geom) || push!(lines, geom)
+    return lines, Any[]
+end
+function _locator_elements!(m, points, ::Union{GI.PolygonTrait, GI.MultiPolygonTrait}, geom)
+    polygons = typeof(geom)[]
+    GI.isempty(geom) || push!(polygons, geom)
+    return Any[], polygons
+end
+function _locator_elements!(m, points, ::GI.AbstractTrait, geom)
+    lines = Any[]
+    polygons = Any[]
+    _extract_elements!(m, points, lines, polygons, geom)
+    # Recover concrete element types for homogeneous collections.
+    return identity.(lines), identity.(polygons)
+end
+
+# The `(L, A)` storage types `_locator_elements!` returns for a geometry of
+# type `G`, or `nothing` where they depend on the collection's contents.
+_locator_storage_types(::GI.PointTrait, ::Type{G}) where {G} = (Vector{Any}, Vector{Any})
+_locator_storage_types(::GI.AbstractCurveTrait, ::Type{G}) where {G} = (Vector{G}, Vector{Any})
+_locator_storage_types(::Union{GI.PolygonTrait, GI.MultiPolygonTrait}, ::Type{G}) where {G} =
+    (Vector{Any}, Vector{G})
+_locator_storage_types(::GI.AbstractTrait, ::Type{G}) where {G} = nothing
+
+"""
+    _locator_type(m, exact, geom, boundary_rule)
+
+The type of `RelatePointLocator(m, geom; exact, boundary_rule)`: concrete
+for a lone point, curve or polygonal geometry, and otherwise the
+`RelatePointLocator{M, E, G, BR, P}` family, whose element storage types are
+fixed by the collection's contents.
+"""
+function _locator_type(m::M, exact::E, geom::G, ::BR) where {M <: Manifold, E, G, BR <: BoundaryNodeRule}
+    P = _kernel_point_type(m)
+    storage = _locator_storage_types(GI.trait(geom), G)
+    storage === nothing && return RelatePointLocator{M, E, G, BR, P}
+    return RelatePointLocator{M, E, G, BR, P, storage[1], storage[2]}
+end
 
 # Port of RelatePointLocator.extractElements + addPoint/addLine/addPolygonal:
 # trait-dispatched traversal of the (possibly nested) collection structure.

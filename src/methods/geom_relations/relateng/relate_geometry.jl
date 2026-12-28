@@ -41,7 +41,7 @@ Java caches `geomEnv = input.getEnvelopeInternal()`, here `extent` is the
 union of the interaction bounds (`rk_interaction_bounds`) of the non-empty
 elements, or `nothing` if the geometry is empty.
 """
-mutable struct RelateGeometry{M <: Manifold, E, G, BR <: BoundaryNodeRule, X, P}
+mutable struct RelateGeometry{M <: Manifold, E, G, BR <: BoundaryNodeRule, X, P, LOC}
     const m::M
     const exact::E
     const geom::G
@@ -58,9 +58,11 @@ mutable struct RelateGeometry{M <: Manifold, E, G, BR <: BoundaryNodeRule, X, P}
     # repeated extraction (prepared mode) keeps producing distinct ids.
     element_id::Int32
     # lazy caches. `P` is the manifold's kernel point type (Phase 3): the
-    # coordinate type of every node point and segment-string vertex.
+    # coordinate type of every node point and segment-string vertex. `LOC`
+    # is `_locator_type`: the concrete locator type wherever the geometry
+    # type fixes it, so that point location is statically dispatched.
     unique_points::Union{Nothing, Set{P}}
-    locator::Union{Nothing, RelatePointLocator{M, E, G, BR, P}}
+    locator::Union{Nothing, LOC}
 end
 
 function RelateGeometry(m::Manifold, geom; exact,
@@ -82,7 +84,7 @@ function RelateGeometry(m::Manifold, geom; exact,
     #-- caches, so spell out every type parameter
     P = _kernel_point_type(m)
     return RelateGeometry{typeof(m), typeof(exact), typeof(geom), typeof(boundary_rule),
-            typeof(extent), P}(
+            typeof(extent), P, _locator_type(m, exact, geom, boundary_rule)}(
         m, exact, geom, is_prepared, boundary_rule, extent,
         dim, has_points, has_lines, has_areas, is_line_zero_len, is_geom_empty,
         Int32(0), nothing, nothing)
@@ -506,9 +508,17 @@ _add_component_coordinates!(set, m, ::GI.AbstractTrait, geom) = nothing
 # covered by an element of higher dimension. (This JTS version has no
 # MAX_EFFECTIVE_POINTS cap; all points are checked.) Returns the point
 # geometries themselves, as in Java.
-function get_effective_points(rg::RelateGeometry)
+get_effective_points(rg::RelateGeometry) = _effective_points(GI.trait(rg.geom), rg)
+
+# A lone point is its own (uncovered) effective point. This is the B side of
+# every point query against a prepared geometry, so it is kept inferable and
+# free of the element-type recovery the collection path below pays for.
+_effective_points(::GI.AbstractPointTrait, rg::RelateGeometry) = [rg.geom]
+
+function _effective_points(::GI.AbstractTrait, rg::RelateGeometry)
     pt_list_all = Any[]
     _extract_point_elements!(pt_list_all, rg.geom)
+    # Recover a concrete element type for homogeneous collections.
     pt_list_all = map(identity, pt_list_all)
 
     get_dimension_real(rg) <= DIM_P && return pt_list_all

@@ -410,7 +410,13 @@ function compute_points!(tc::TopologyComputer, geom::RelateGeometry, is_a::Bool,
         geom_target::RelateGeometry)
     has_dimension(geom, DIM_P) || return false
 
-    points = get_effective_points(geom)
+    #-- function barrier: the element type of a collection's effective points
+    #-- is only known at run time
+    return _compute_points!(tc, geom, is_a, geom_target, get_effective_points(geom))
+end
+
+function _compute_points!(tc::TopologyComputer, geom::RelateGeometry, is_a::Bool,
+        geom_target::RelateGeometry, points)
     for point in points
         #TODO: exit when all possible target locations (E,I,B) have been found?
         GI.isempty(point) && continue

@@ -40,6 +40,34 @@ end
     @test GO.locate(mixed_loc, (4.75, 0.25)) == GO.LOC_INTERIOR
 end
 
+# A lone point, line or polygonal geometry fixes its element storage types by
+# its own type, so the locator — built per call for the unprepared side of
+# every prepared query — is inferable, and `RelateGeometry` can hold it in a
+# concretely typed field.
+@testset "RelatePointLocator single-element inference" begin
+    point = GI.Point(0.25, 0.25)
+    line = GI.LineString([(0.0, 0.0), (1.0, 1.0)])
+    poly = GI.Polygon([[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)]])
+    multipoly = GI.MultiPolygon([[[(4.0, 0.0), (5.0, 0.0), (5.0, 1.0), (4.0, 0.0)]]])
+    for m in (Planar(), GO.Spherical()), geom in (point, (0.25, 0.25), line, poly, multipoly)
+        loc = @inferred GO.RelatePointLocator(m, geom; exact = True())
+        @test isconcretetype(GO._locator_type(m, True(), geom, GO.Mod2Boundary()))
+        @test loc isa GO._locator_type(m, True(), geom, GO.Mod2Boundary())
+
+        rgeom = GO.RelateGeometry(m, geom; exact = True())
+        @test isconcretetype(typeof(@inferred GO._get_locator(rgeom)))
+        @inferred GO.locate_with_dim(rgeom, GO._to_kernel_point(m, (0.75, 0.25)))
+    end
+    # Collections keep their run-time element types, and the locator still
+    # fits the (abstract) field type.
+    gc = GI.GeometryCollection(Any[line, poly])
+    @test !isconcretetype(GO._locator_type(Planar(), True(), gc, GO.Mod2Boundary()))
+    @test GO.RelatePointLocator(Planar(), gc; exact = True()) isa
+          GO._locator_type(Planar(), True(), gc, GO.Mod2Boundary())
+    @test GO.locate(GO.RelateGeometry(Planar(), gc; exact = True()) |> GO._get_locator,
+        (0.75, 0.25)) == GO.LOC_INTERIOR
+end
+
 # Port of LinearBoundaryTest.checkBoundaryPoints (+ extractPoints).
 function check_boundary_points(lb, lines, expected_boundary)
     bdy_set = expected_boundary === nothing ? Set{Tuple{Float64, Float64}}() :

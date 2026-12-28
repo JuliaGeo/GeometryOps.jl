@@ -65,3 +65,19 @@ end
     @test GO.relate_predicate(ALG, GO.pred_intersects(), poly_a, poly_b)
     @test !GO.relate_predicate(ALG, GO.pred_intersects(), poly_a, poly_c)
 end
+
+@testset "prepared point query allocation budget" begin
+    # A point query against a prepared polygon is per-call setup only, and
+    # must not pay for run-time dispatch on the point or on the locator.
+    # Baselines measured 2026-12-27 (Julia 1.13.2, Apple silicon macOS):
+    #   Planar:    272 bytes
+    #   Spherical: 432 bytes
+    # Budget = 2x measured baseline; run-time recovery of the point's element
+    # type and an abstractly typed locator cost 992 and 1088 bytes.
+    query(prepared, point) = GO.relate_predicate(prepared, GO.pred_intersects(), point)
+    for (alg, budget) in [(ALG, 2 * 272), (GO.RelateNG(; manifold = GO.Spherical()), 2 * 432)]
+        prepared = GO.prepare(alg, poly_a)
+        query(prepared, (0.0, 0.0)); query(prepared, (0.0, 0.0))  # warmup
+        @test (@allocated query(prepared, (0.0, 0.0))) <= budget
+    end
+end
