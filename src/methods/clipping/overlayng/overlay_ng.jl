@@ -146,6 +146,8 @@ function _overlay_ng(m::Manifold, ::Type{T}, op::_OverlayOpCode, a, b,
     end
 
     g = _overlay_marked_graph(m, T, op, a, b, input, tree_a, tree_b, ea, eb)
+    #-- the inputs' interaction bounds are disjoint: nothing was noded
+    g === nothing && return _empty_result(T, op, input, tgt)
 
     return _extract_result(m, op, g, input, tgt; exact)
 end
@@ -161,13 +163,21 @@ end
 # Node the inputs, build the graph, label it, and mark its result-area edges: the
 # whole pipeline up to the point where a result is extracted from it. Shared with
 # `_overlay_intersection_area`, which extracts an area instead of a geometry.
+# Returns `nothing`, having noded nothing, when the inputs' interaction bounds
+# show that the result is empty (`_bounds_decide_empty`).
 function _overlay_marked_graph(m::Manifold, ::Type{T}, op::_OverlayOpCode, a, b, input,
         tree_a, tree_b, ea, eb) where {T}
     exact = input.exact
     clip_a, clip_b = _overlay_clip_envelopes(op, ea, eb)
+    #-- each input is ingested once: its `RelateGeometry` gives the bounds
+    #-- tested here and the segment strings noded below
+    rga = RelateGeometry(m, a; exact)
+    rgb = RelateGeometry(m, b; exact)
+    _bounds_decide_empty(m, op, rga, rgb) && return nothing
     #-- the positional form: a `point_type` keyword would be re-boxed into the
     #-- kwargs `NamedTuple` as a bare `DataType` and `T` would stop propagating
-    arr = _noded_arrangement(m, T, a, b, exact, tree_a, tree_b, clip_a, clip_b)
+    arr = _noded_arrangement(m, T, extract_segment_strings(rga, true, nothing),
+        extract_segment_strings(rgb, false, nothing), exact, tree_a, tree_b, clip_a, clip_b)
     g = OverlayGraph(m, arr; exact)
 
     _compute_labelling!(g, input)
@@ -192,6 +202,7 @@ function _overlay_intersection_area(m::Manifold, ::Type{T}, ::Type{P}, a, b, exa
 
     g = _overlay_marked_graph(m, P, OVERLAY_INTERSECTION, a, b, input,
                               nothing, nothing, ea, eb)
+    g === nothing && return zero(T)
     return _build_polygon_area(m, g, graph_result_area_edges(g), T; exact) * _area_scale(m)
 end
 
@@ -449,6 +460,20 @@ end
 
 @inline _env_disjoint(ea, eb) =
     !(ea === nothing || eb === nothing) && !Extents.intersects(ea, eb)
+
+#=
+The disjoint reject for the sphere, where the input envelopes above are not
+usable: an intersection is empty if the inputs' interaction bounds are
+disjoint. Those are the kernel's own boxes (unit-sphere coordinates, covering
+the region a ring encloses), which every `RelateGeometry` computes on
+construction and RelateNG rejects on in the same way. On the plane the
+envelope test above has already decided this, before anything was ingested.
+=#
+_bounds_decide_empty(::Manifold, op::_OverlayOpCode, rga, rgb) = false
+function _bounds_decide_empty(::Spherical, op::_OverlayOpCode, rga::RelateGeometry, rgb::RelateGeometry)
+    op == OVERLAY_INTERSECTION || return false
+    return _env_disjoint(get_extent(rga), get_extent(rgb))
+end
 
 # ## Clip pruning (the construct-free `RingClipper`)
 
