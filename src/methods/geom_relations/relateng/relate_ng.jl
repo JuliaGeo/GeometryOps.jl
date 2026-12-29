@@ -172,6 +172,9 @@ This functionality is experimental and may change at any time.
 Computes the [`DE9IM`](@ref) matrix for the topological relationship between
 geometries `a` and `b`.
 
+Neither geometry is prepared: this is the entry point for geometries used
+once. See [`prepare`](@ref) for when preparing `a` pays.
+
 Port of `RelateNG.relate(Geometry, Geometry)`.
 """
 function relate(alg::RelateNG, a, b)
@@ -698,6 +701,39 @@ eagerly:
     Java prepared branch, `computeEdgesAll` re-extracts the A edges per
     evaluation, filtered by the A/B interaction envelope.
 
+## When to prepare, and what an unprepared geometry costs
+
+Prepare a geometry that takes part in several evaluations; pass one that is
+built for a single evaluation and then discarded as it is, to `relate`,
+`relate_predicate` or a named predicate, on either side. Which of the two a
+geometry is decides everything that is built for it, in one place: the
+`is_prepared` flag of its [`RelateGeometry`](@ref).
+
+An unprepared geometry gets only what one evaluation needs, and each piece
+only when the evaluation reaches the step that needs it:
+
+- always, one coordinate pass for its extent (on the sphere this also
+  validates its edges and orients a polygon's shell, which the region's extent
+  depends on). An evaluation that the extents decide stops here;
+- its segment strings, restricted to the part that meets the other geometry's
+  extent, if the evaluation reaches the edge phase;
+- a point locator, if a point of the other geometry has to be located in it.
+  It never has a point-in-area index: on the plane its rings are scanned in
+  place, on the sphere from one copy of them in kernel space;
+- a segment tree, per evaluation, only when either side has at least
+  `GEOMETRYOPS_NO_OPTIMIZE_EDGEINTERSECT_NUMVERTS` segments.
+
+A prepared geometry gets all of that for the whole geometry up front, plus the
+indexes (see above and `_indexes_point_in_area`), and an evaluation against it
+then does that work for the other side alone. Measured for a 64-vertex polygon
+against a point: on the plane 0.17 µs unprepared, 1.7 µs to prepare and
+0.08 µs per query after; on the sphere 16 µs unprepared, 37 µs to prepare and
+0.3 µs per query after. Preparing therefore pays from about the twentieth
+evaluation on the plane and the third on the sphere.
+
+Whether to keep prepared geometries around, for instance in a cache per task,
+is the caller's decision; a `PreparedRelate` is safe to share between tasks.
+
 ## Validation
 
 `validate` controls a ring self-crossing check over the prepared geometry:
@@ -942,6 +978,9 @@ This functionality is experimental and may change at any time.
 Tests whether the topological relationship of the prepared geometry to `b`
 satisfies the predicate. Port of the instance method
 `RelateNG.evaluate(Geometry, TopologyPredicate)` in prepared mode.
+
+`b` is not prepared, and is treated as a geometry used once (see
+[`prepare`](@ref)).
 """
 relate_predicate(p::PreparedRelate, predicate::TopologyPredicate, b) =
     evaluate!(p.alg, p.geom_a, b, predicate, p)
