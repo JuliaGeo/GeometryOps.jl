@@ -237,7 +237,7 @@ end
 # With `indexed = false` a planar locator holds nothing: it only records that
 # its element is to be scanned directly, which its owner does with the
 # geometry (`_scans_geometry`), and `locate` on it is not meaningful.
-function IndexedPointInAreaLocator(m::Planar, geom; exact, indexed::Bool = true)
+function IndexedPointInAreaLocator(m::Planar, geom; exact, indexed::Bool = true, shell = nothing)
     indexed || return IndexedPointInAreaLocator(m, exact, nothing, _SphPolyRings[],
         _SPH_SOUTH_POLE, LOC_EXTERIOR)
     exts = _PIAExtent[]
@@ -249,9 +249,11 @@ function IndexedPointInAreaLocator(m::Planar, geom; exact, indexed::Bool = true)
     return IndexedPointInAreaLocator(m, exact, index, _SphPolyRings[], _SPH_SOUTH_POLE, LOC_EXTERIOR)
 end
 
-function IndexedPointInAreaLocator(m::Spherical, geom; exact, indexed::Bool = true)
+# `shell` is the `ShellPoints` of `geom`, a polygon, if its `RelateGeometry`
+# kept them: the shell is then not oriented a second time.
+function IndexedPointInAreaLocator(m::Spherical, geom; exact, indexed::Bool = true, shell = nothing)
     polys = _SphPolyRings[]
-    _sph_rings_add_geom!(polys, m, GI.trait(geom), geom; exact)
+    _sph_rings_add_geom!(polys, m, GI.trait(geom), geom; exact, shell)
     anchor, anchor_loc = _SPH_SOUTH_POLE, LOC_EXTERIOR
     index = nothing
     if indexed && !isempty(polys)
@@ -340,16 +342,17 @@ function _sph_locate_in_poly(m::Spherical, pr::_SphPolyRings, p; exact)
     return LOC_INTERIOR
 end
 
-function _sph_rings_add_geom!(polys, m::Spherical, ::GI.PolygonTrait, poly; exact)
+function _sph_rings_add_geom!(polys, m::Spherical, ::GI.PolygonTrait, poly; exact, shell = nothing)
     GI.isempty(poly) && return nothing
-    shell = SphericalKernelRing(m, GI.getexterior(poly); exact)
+    shell = SphericalKernelRing(m, GI.getexterior(poly); exact,
+        interior_on_left = shell === nothing ? nothing : shell.interior_on_left)
     holes = [SphericalKernelRing(m, h; exact, is_hole = true)
              for h in GI.gethole(poly) if !GI.isempty(h)]
     push!(polys, _SphPolyRings(shell, holes))
     return nothing
 end
 
-function _sph_rings_add_geom!(polys, m::Spherical, ::GI.MultiPolygonTrait, mp; exact)
+function _sph_rings_add_geom!(polys, m::Spherical, ::GI.MultiPolygonTrait, mp; exact, shell = nothing)
     for poly in GI.getgeom(mp)
         _sph_rings_add_geom!(polys, m, GI.trait(poly), poly; exact)
     end

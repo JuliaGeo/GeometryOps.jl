@@ -804,14 +804,18 @@ struct SphericalKernelRing
     anchor::Union{Nothing, UnitSphericalPoint{Float64}}
 end
 
-function SphericalKernelRing(m::Spherical, ring; exact, is_hole::Bool = false)
+# `interior_on_left` is the ring's orientation where the caller already has it
+# (`ShellPoints`), `nothing` to work it out here.
+function SphericalKernelRing(m::Spherical, ring; exact, is_hole::Bool = false,
+        interior_on_left::Union{Nothing, Bool} = nothing)
     pts = _ring_kernel_pts(ring)
     n = length(pts)
     n > 1 && pts[end] == pts[1] && (n -= 1)
     ded, n = _drop_repeated_ring_pts(pts, n)
-    interior_on_left = n >= 3 && _ring_interior_on_left(m, ded, is_hole; exact)
+    on_left = n >= 3 && (interior_on_left === nothing ?
+        _ring_interior_on_left(m, ded, is_hole; exact) : interior_on_left)
     anchor = (!m.oriented && n >= 3) ? spherical_exterior_anchor(ded, n) : nothing
-    return SphericalKernelRing(pts, ded, n, interior_on_left, anchor)
+    return SphericalKernelRing(pts, ded, n, on_left, anchor)
 end
 
 # Typed predicate functors keep `spherical_ring_contains` calls specialized without per-call

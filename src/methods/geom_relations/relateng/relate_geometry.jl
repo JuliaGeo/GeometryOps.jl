@@ -60,6 +60,23 @@ mutable struct RelateGeometryCore{M <: Manifold, E, BR <: BoundaryNodeRule, P, L
 end
 
 """
+    ShellPoints{P}
+
+The kernel points of a polygon's shell, in stored order, and whether the
+shell's interior is on their left. On the sphere the extent pass of the
+[`RelateGeometry`](@ref) constructor has to convert and orient the shell to
+bound the region, so it keeps both: segment-string extraction and the point
+locator would otherwise convert and orient the same ring again, which for a
+geometry used in one evaluation is most of what those steps cost. Filled once,
+by the constructor, and never written afterwards.
+"""
+mutable struct ShellPoints{P}
+    const pts::Vector{P}
+    interior_on_left::Bool
+    filled::Bool
+end
+
+"""
     RelateGeometry(m::Manifold, geom; exact, is_prepared = false,
                    boundary_rule = Mod2Boundary())
 
@@ -85,12 +102,22 @@ struct RelateGeometry{M <: Manifold, E, G, BR <: BoundaryNodeRule, X, P, LOC}
     geom::G
     extent::Union{Nothing, X}
     core::RelateGeometryCore{M, E, BR, P, LOC}
+    #-- what the extent pass worked out about the shell of a spherical
+    #-- `Polygon` input (`ShellPoints`); `nothing` for any other input
+    shell::Union{Nothing, ShellPoints{P}}
 end
+
+# The record the extent pass fills, for the inputs it does so for: a single
+# polygon on the sphere, with the exact predicates the pass itself uses.
+_new_shell_points(::Manifold, exact, trait) = nothing
+_new_shell_points(m::Spherical, ::True, ::GI.PolygonTrait) =
+    ShellPoints{_kernel_point_type(m)}(_kernel_point_type(m)[], false, false)
 
 # The core's fields read as properties of the facade. (The name is a
 # constant at every call site, so this folds to a direct field access.)
 @inline function Base.getproperty(rg::RelateGeometry, name::Symbol)
-    (name === :geom || name === :extent || name === :core) && return getfield(rg, name)
+    (name === :geom || name === :extent || name === :core || name === :shell) &&
+        return getfield(rg, name)
     return getproperty(getfield(rg, :core), name)
 end
 Base.propertynames(rg::RelateGeometry) =
@@ -112,7 +139,9 @@ function RelateGeometry(m::Manifold, geom; exact,
     #-- goes through the pass too, which returns empty elements as they are:
     #-- skipping it here would make the wrapped type depend on a run-time
     #-- value.)
-    geom = _relate_cache_extents(m, geom)
+    shell = _new_shell_points(m, exact, trait)
+    geom = _relate_cache_extents(m, trait, geom, shell)
+    (shell === nothing || shell.filled) || (shell = nothing)
     extent = _relate_extent(m, geom)
     dim = _geom_dimension(geom)
     dim, has_points, has_lines, has_areas = _analyze_dimensions(geom, dim, is_geom_empty)
@@ -131,7 +160,7 @@ function RelateGeometry(m::Manifold, geom; exact,
     #-- which is also what a non-empty one of `Float64` coordinates has
     X = extent === nothing ? _kernel_extent_type(m) : typeof(extent)
     return RelateGeometry{typeof(m), typeof(exact), typeof(geom), typeof(boundary_rule),
-        X, P, LOC}(geom, extent, core)
+        X, P, LOC}(geom, extent, core, shell)
 end
 
 # Recursive emptiness (Java `Geometry.isEmpty()`): a collection is empty iff
@@ -191,6 +220,11 @@ _reusable_stored_extent(::Spherical, geom) =
     _has_stored_extent(geom) && geom.extent isa Extents.Extent{(:X, :Y, :Z)}
 
 _relate_cache_extents(m::Manifold, geom) = _relate_cache_extents(m, GI.trait(geom), geom)
+# `shell` is the `ShellPoints` to fill, or `nothing`; only the spherical
+# polygon pass has anything to put in it.
+_relate_cache_extents(m::Manifold, trait, geom, shell) = _relate_cache_extents(m, trait, geom)
+_relate_cache_extents(m::Spherical, trait::GI.AbstractPolygonTrait, poly) =
+    _relate_cache_extents(m, trait, poly, nothing)
 
 #-- point elements: their extent is themselves, nothing to cache
 _relate_cache_extents(::Manifold, ::Union{GI.AbstractPointTrait, GI.AbstractMultiPointTrait}, geom) = geom
@@ -214,7 +248,7 @@ function _relate_cache_extents(m::Spherical, trait::GI.AbstractCurveTrait, line)
         extent = _pad_bounds(ext), crs = GI.crs(line))
 end
 
-function _relate_cache_extents(m::Spherical, trait::GI.AbstractPolygonTrait, poly)
+function _relate_cache_extents(m::Spherical, trait::GI.AbstractPolygonTrait, poly, shell_points)
     GI.isempty(poly) && return poly
     if _reusable_stored_extent(m, poly) && all(r -> GI.isempty(r) || _reusable_stored_extent(m, r), GI.getring(poly))
         return poly
@@ -229,7 +263,9 @@ function _relate_cache_extents(m::Spherical, trait::GI.AbstractPolygonTrait, pol
         ext === nothing && return poly
         return GI.geointerface_geomtype(trait)(rings; extent = ext, crs = GI.crs(poly))
     end
-    pts = Vector{UnitSpherical.UnitSphericalPoint{Float64}}()
+    stored = shell_points === nothing ?
+        Vector{UnitSpherical.UnitSphericalPoint{Float64}}() : shell_points.pts
+    pts = stored
     sizehint!(pts, GI.npoint(shell))
     boundary = _sph_validated_curve_extent(shell, pts)
     cached_shell = GI.geointerface_geomtype(GI.trait(shell))(shell;
@@ -240,6 +276,11 @@ function _relate_cache_extents(m::Spherical, trait::GI.AbstractPolygonTrait, pol
     # Region semantics include the implicit closing arc even for an open ring.
     boundary = Extents.union(boundary, UnitSpherical.spherical_arc_extent(pts[n], pts[1]))
     pts = _orient_ring(m, pts, false, false; exact = True())
+    if shell_points !== nothing
+        #-- `_orient_ring` reverses a copy when the interior is not on the left
+        shell_points.interior_on_left = pts === stored
+        shell_points.filled = true
+    end
     ext = _spherical_region_extent(pts, n, boundary)
     for hole in Iterators.drop(rings, 1)
         GI.isempty(hole) && continue
@@ -477,6 +518,14 @@ function _get_locator(rg::RelateGeometry)
     loc === nothing || return loc
     loc = RelatePointLocator(core.m, rg.geom; exact = core.exact,
         is_prepared = core.is_prepared, boundary_rule = core.boundary_rule)
+    #-- a polygon whose shell the constructor kept gets its ring locator
+    #-- here, from the kept orientation: the locator of a single polygon is
+    #-- only ever built to locate a point in it
+    shell = rg.shell
+    if shell !== nothing && length(loc.poly_locator) == 1
+        loc.poly_locator[1] = _new_poly_locator(core.m, rg.geom, core.is_prepared;
+            exact = core.exact, shell)
+    end
     core.locator = loc
     return loc
 end
@@ -779,6 +828,9 @@ function _extract_ring_to_segment_string!(rg::RelateGeometry, is_a::Bool, ring, 
         ext_filter, parent_polygonal::Int32, element_id::Int32, seg_strings,
         ring_ext = missing)
     GI.isempty(ring) && return nothing
+    #-- the shell of the input polygon itself is the one ring that comes with
+    #-- its extent, and the one the constructor may have kept the points of
+    shell = (ring_id == 0 && ring_ext !== missing) ? rg.shell : nothing
     if ext_filter !== nothing
         if ring_ext === missing
             ring_ext = rk_interaction_bounds(rg.m, ring)
@@ -788,8 +840,13 @@ function _extract_ring_to_segment_string!(rg::RelateGeometry, is_a::Bool, ring, 
 
     #-- orient the points if required
     require_cw = ring_id == 0
-    pts = _to_kernel_points(rg.m, ring)
-    pts = _orient_ring(rg.m, pts, require_cw, ring_id != 0; exact = rg.exact)
+    if shell === nothing
+        pts = _to_kernel_points(rg.m, ring)
+        pts = _orient_ring(rg.m, pts, require_cw, ring_id != 0; exact = rg.exact)
+    else
+        #-- already converted and oriented: `_orient_ring` on the kept points
+        pts = require_cw == shell.interior_on_left ? reverse(shell.pts) : shell.pts
+    end
     ss = _rss_create_ring(pts, is_a, element_id, ring_id, parent_polygonal)
     push!(seg_strings, ss)
     return nothing

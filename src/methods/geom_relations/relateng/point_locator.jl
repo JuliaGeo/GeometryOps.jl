@@ -735,8 +735,8 @@ _build_poly_locator!(loc::RelatePointLocator, polygonal, index::Int) =
 
 #-- an index is built in prepared mode, for an element that is to have one
 #-- (`_indexes_point_in_area`); a one-shot query cannot amortize it
-_new_poly_locator(m::Manifold, geom, is_prepared::Bool; exact) =
-    IndexedPointInAreaLocator(m, geom; exact,
+_new_poly_locator(m::Manifold, geom, is_prepared::Bool; exact, shell = nothing) =
+    IndexedPointInAreaLocator(m, geom; exact, shell,
         indexed = is_prepared && _indexes_point_in_area(m, geom))
 
 #=
