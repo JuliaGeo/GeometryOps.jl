@@ -17,8 +17,9 @@ The essential types for geometry on the unit sphere, with as few dependencies as
 - `spherical_distance`, `slerp`, `robust_cross_product`: the numerically careful primitives
   (ported from Google's S2) everything else is built on.
 
-```julia
+```julia example=true
 using UnitSphericalGeometryCore
+import Extents
 import GeoInterface as GI
 
 p = UnitSphericalPoint(GI.Point(-74.0, 40.7))       # lon, lat in degrees -> unit xyz
