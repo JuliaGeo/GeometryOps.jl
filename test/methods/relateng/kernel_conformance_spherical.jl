@@ -333,6 +333,62 @@ end
         @test GO._ring_is_ccw(m, closed; exact = True()) == GO._ring_is_ccw(m, cap; exact = True())
         @test !GO._ring_is_ccw(m, reverse(closed); exact = True())
     end
+
+    @testset "a ring with nothing to prune is measured in place" begin
+        # `_ring_is_ccw` reads such a ring where it is stored instead of
+        # copying it: same loop, same curvature, no allocation
+        rng = Random.Xoshiro(0xbeef)
+        pruned(ring) = GO._prune_loop_degeneracies([GO.rk_normalize_usp(p) for p in ring])
+        n_in_place = 0
+        for _ in 1:300
+            k = rand(rng, 2:9)
+            # vertices drawn from a small pool and scaled off the unit sphere,
+            # so repeats, retraced edges and closing vertices all occur
+            pool = [_usp(rand(rng, -2:2), rand(rng, -2:2), rand(rng, 1:3)) for _ in 1:rand(rng, 3:8)]
+            ring = [rand(rng, pool) for _ in 1:k]
+            rand(rng, Bool) && push!(ring, ring[1])
+            reference = pruned(ring)
+            n = GO._unpruned_loop_length(ring)
+            if n > 0
+                n_in_place += 1
+                loop = GO._UnitLoop(ring, n)
+                @test [loop[i] for i in 1:length(loop)] == reference
+                @test GO._spherical_loop_curvature(loop) === GO._spherical_loop_curvature(reference)
+            else
+                #-- pruning removes more than the closing vertex, or leaves no loop
+                plain = [GO.rk_normalize_usp(p) for p in ring]
+                length(plain) > 1 && plain[end] == plain[1] && pop!(plain)
+                @test length(reference) < 3 || reference != plain
+            end
+            @test GO._ring_is_ccw(m, ring; exact = True()) == GO._loop_is_ccw(reference)
+        end
+        @test 20 < n_in_place < 280
+        hexagon = [GO._to_kernel_point(m, (10 + cosd(a), 40 + sind(a))) for a in 0:60:360]
+        @test GO._unpruned_loop_length(hexagon) == 6
+        @test (@allocated GO._ring_is_ccw(m, hexagon; exact = True())) == 0
+        # the canonical start is chosen among every occurrence of the minimal
+        # vertex, as by the S2 formulation that lists them first
+        function listed_order(loop)
+            t(p) = (p[1], p[2], p[3])
+            mins = [1]
+            for i in 2:length(loop)
+                if t(loop[i]) <= t(loop[mins[1]])
+                    t(loop[i]) < t(loop[mins[1]]) && empty!(mins)
+                    push!(mins, i)
+                end
+            end
+            best = (mins[1], 1)
+            for i in mins, d in (1, -1)
+                GO._loop_order_less((i, d), best, loop) && (best = (i, d))
+            end
+            return best
+        end
+        for _ in 1:200
+            pool = [_usp(rand(rng, -1:1), rand(rng, -1:1), rand(rng, 1:2)) for _ in 1:3]
+            loop = [rand(rng, pool) for _ in 1:rand(rng, 3:8)]
+            @test GO._canonical_loop_order(loop) == listed_order(loop)
+        end
+    end
 end
 
 #=

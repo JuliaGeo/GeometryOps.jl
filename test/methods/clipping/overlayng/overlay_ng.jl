@@ -305,6 +305,8 @@ end
     for m in (Planar(), Spherical()), exact in (GO.False(), GO.True())
         pts = m isa Planar ? lonlat : GO._ring_usp(GI.LinearRing(lonlat))
         L = GO.IndexedPointInAreaLocator{typeof(m), typeof(exact)}
+        #-- the locator the slot holds is a concrete type, not only the slot
+        @test isconcretetype(L)
         R = GO._edge_ring_type(m, exact, eltype(pts))
         @test isconcretetype(R)
         @test fieldtype(R, :locator) == Base.RefValue{Union{Nothing, L}}
@@ -961,11 +963,19 @@ end
     #-- the elision is structural, not a timing accident: an areal target builds
     #-- neither the locator nor the point map and returns an empty point list; a
     #-- point target skips the output-type copy of the non-point input, and gets
-    #-- the shared empty component list back by identity
+    #-- empty component lists back — typed as every other path's are
     @test isempty(GO._mixed_points(Planar(), Tuple{Float64, Float64}, Pts, A, 2, true,
                                    mpoly; exact = EX))
     let (pc, lc) = GO._mixed_components(Planar(), Tuple{Float64, Float64}, A, 2, mpt)
-        @test pc === GO._NO_COMPONENTS && lc === GO._NO_COMPONENTS
+        @test isempty(pc) && isempty(lc)
+    end
+    for T in (Tuple{Float64, Float64}, GO.UnitSpherical.UnitSphericalPoint{Float64}),
+            (geom, dim) in ((A, 2), (GI.LineString([(0.0, 0.0), (1.0, 1.0)]), 1)),
+            target in (nothing, mpt)
+        m = T <: Tuple ? Planar() : Spherical()
+        pc, lc = @inferred GO._mixed_components(m, T, geom, dim, target)
+        @test pc isa Vector{GO._result_poly_type(T)} && lc isa Vector{GO._result_line_type(T)}
+        @test length(pc) + length(lc) == (target === nothing ? 1 : 0)
     end
 
     #-- end to end, in allocations rather than wall clock (CI runs under
@@ -1440,4 +1450,51 @@ every ring of an ordinary overlay.
         end
     end
     @test checked >= 4
+end
+
+@testset "spherical intersection of inputs with disjoint bounds is decided before noding" begin
+    m = GO.Spherical(); exact = GO.True(); alg = GO.OverlayNG(m)
+    P = GO._kernel_point_type(m)
+    circle(cx, cy, r, n) = begin
+        pts = [(cx + r * cos(t + 0.1), cy + r * sin(t + 0.1)) for t in range(0, 2pi; length = n + 1)[1:n]]
+        GI.Polygon([push!(pts, pts[1])])
+    end
+    # the pipeline without the early reject
+    function noded(op, a, b, target)
+        input = GO._overlay_input(m, a, b, exact)
+        arr = GO._noded_arrangement(m, P, a, b, exact, nothing, nothing, nothing, nothing)
+        g = GO.OverlayGraph(m, arr; exact)
+        GO._compute_labelling!(g, input)
+        GO._mark_result_area_edges!(g, op)
+        GO._unmark_duplicate_edges_from_result_area!(g)
+        return GO._extract_result(m, op, g, input, GO._ov_target(target); exact)
+    end
+    coords(x) = x isa AbstractVector ? map(GI.coordinates, x) : GI.coordinates(x)
+    same(x, y) = typeof(x) == typeof(y) && coords(x) == coords(y)
+    hex = circle(10.3, 20.2, 1.0, 6)
+    line = GI.LineString([(9.0, 20.0), (11.5, 20.4)])
+    multi = GI.MultiPolygon([circle(10.3, 20.2, 1.0, 6), circle(13.0, 20.2, 0.5, 5)])
+    far = (circle(40.0, -30.0, 1.0, 6), GI.LineString([(40.0, -30.0), (42.0, -29.0)]),
+        GI.MultiPolygon([circle(40.0, -30.0, 1.0, 6), circle(60.0, 10.0, 2.0, 8)]), circle(-170.0, 80.0, 3.0, 12))
+    near = (circle(11.0, 20.5, 1.0, 6), circle(12.35, 20.2, 1.0, 6), circle(10.4, 20.2, 0.3, 6),
+        GI.LineString([(10.0, 20.0), (10.6, 20.4)]), circle(12.5, 22.4, 1.0, 6))
+    for a in (hex, line, multi), target in (nothing, GI.PolygonTrait(), GI.LineStringTrait())
+        for b in far
+            rga, rgb = GO.RelateGeometry(m, a; exact), GO.RelateGeometry(m, b; exact)
+            @test GO._bounds_decide_empty(m, GO.OVERLAY_INTERSECTION, rga, rgb)
+            @test !GO._bounds_decide_empty(m, GO.OVERLAY_UNION, rga, rgb)
+            @test !GO._bounds_decide_empty(GO.Planar(), GO.OVERLAY_INTERSECTION, rga, rgb)
+            r = GO.intersection(alg, a, b; target)
+            @test same(r, noded(GO.OVERLAY_INTERSECTION, a, b, target))
+            @test same(GO.intersection(alg, b, a; target), noded(GO.OVERLAY_INTERSECTION, b, a, target))
+            # the other operations are not rejected
+            @test same(GO.union(alg, a, b; target), noded(GO.OVERLAY_UNION, a, b, target))
+            @test same(GO.difference(alg, a, b; target), noded(GO.OVERLAY_DIFFERENCE, a, b, target))
+        end
+        for b in near
+            @test same(GO.intersection(alg, a, b; target), noded(GO.OVERLAY_INTERSECTION, a, b, target))
+        end
+    end
+    @test GO._overlay_intersection_area(m, Float64, P, hex, far[1], exact) == 0.0
+    @test GO._overlay_intersection_area(m, Float64, P, hex, near[1], exact) > 0.0
 end

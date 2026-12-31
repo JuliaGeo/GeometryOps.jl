@@ -172,6 +172,9 @@ This functionality is experimental and may change at any time.
 Computes the [`DE9IM`](@ref) matrix for the topological relationship between
 geometries `a` and `b`.
 
+Neither geometry is prepared: this is the entry point for geometries used
+once. See [`prepare`](@ref) for when preparing `a` pays.
+
 Port of `RelateNG.relate(Geometry, Geometry)`.
 """
 function relate(alg::RelateNG, a, b)
@@ -410,16 +413,13 @@ function compute_points!(tc::TopologyComputer, geom::RelateGeometry, is_a::Bool,
         geom_target::RelateGeometry)
     has_dimension(geom, DIM_P) || return false
 
-    points = get_effective_points(geom)
-    for point in points
-        #TODO: exit when all possible target locations (E,I,B) have been found?
-        GI.isempty(point) && continue
-
-        pt = _to_kernel_point(geom.m, point)
+    #-- Java iterates the `getEffectivePoints()` list; here the points are
+    #-- visited in the same order without materializing it
+    #TODO: exit when all possible target locations (E,I,B) have been found?
+    return foreach_effective_point(geom) do pt
         compute_point!(tc, is_a, pt, geom_target)
-        is_result_known(tc) && return true
+        return is_result_known(tc)
     end
-    return false
 end
 
 # Port of RelateNG.computePoint (private).
@@ -639,8 +639,8 @@ mode" of JTS `RelateNG.prepare`). Holds:
   from it under a different `alg` (`geom_a` below caches `alg`'s manifold's
   extents, so it cannot serve another),
 - `geom_a`: the A-side [`RelateGeometry`](@ref), constructed with
-  `is_prepared = true` and with its lazy locator/unique-points caches
-  forced,
+  `is_prepared = true` and with every lazy cache (the point locator, its
+  per-element and adjacent-edge locators, the unique points) forced,
 - `segs_a`: the A segment strings, extracted once *without* an
   interaction-envelope filter so they serve any B geometry,
 - `edge_tree`: the prebuilt segment index over `segs_a` (`_relate_edge_index`,
@@ -651,10 +651,11 @@ mode" of JTS `RelateNG.prepare`). Holds:
 Construct with [`prepare`](@ref); evaluate with [`relate`](@ref) /
 [`relate_predicate`](@ref).
 
-!!! warning
-    Not safe for concurrent use: self-noding evaluations mutate the held
-    `RelateGeometry` (edge re-extraction, element-id counter). Use one
-    `PreparedRelate` per thread.
+A `PreparedRelate` is not written to after `prepare` returns: every cache an
+evaluation reads is built there, and each evaluation keeps its working state
+to itself. Several tasks may therefore query one `PreparedRelate` at the same
+time, each with its own predicate object (a `TopologyPredicate` accumulates
+the state of one evaluation).
 """
 struct PreparedRelate{ALG <: RelateNG, G, RG <: RelateGeometry,
         SS <: AbstractVector{<:RelateSegmentString}, T <: Union{Nothing, RTree}}
@@ -684,7 +685,9 @@ eagerly:
 
 - the [`RelatePointLocator`](@ref) — the prepared flag selects the
   per-polygonal-element [`IndexedPointInAreaLocator`](@ref) caches, as in
-  Java (see `point_locator.jl` / `indexed_point_in_area.jl`);
+  Java (see `point_locator.jl` / `indexed_point_in_area.jl`) — together
+  with those per-element locators and, for a collection of several polygonal
+  elements, its `AdjacentEdgeLocator`, which Java creates on first use;
 - the unique-point set, when `a` has effective dimension P (the only case
   the P/P fast path consults it);
 - the A segment strings, extracted ONCE **without** an interaction-envelope
@@ -697,6 +700,39 @@ eagerly:
     (`is_self_noding_required`) bypass the cached edges entirely: as in the
     Java prepared branch, `computeEdgesAll` re-extracts the A edges per
     evaluation, filtered by the A/B interaction envelope.
+
+## When to prepare, and what an unprepared geometry costs
+
+Prepare a geometry that takes part in several evaluations; pass one that is
+built for a single evaluation and then discarded as it is, to `relate`,
+`relate_predicate` or a named predicate, on either side. Which of the two a
+geometry is decides everything that is built for it, in one place: the
+`is_prepared` flag of its [`RelateGeometry`](@ref).
+
+An unprepared geometry gets only what one evaluation needs, and each piece
+only when the evaluation reaches the step that needs it:
+
+- always, one coordinate pass for its extent (on the sphere this also
+  validates its edges and orients a polygon's shell, which the region's extent
+  depends on). An evaluation that the extents decide stops here;
+- its segment strings, restricted to the part that meets the other geometry's
+  extent, if the evaluation reaches the edge phase;
+- a point locator, if a point of the other geometry has to be located in it.
+  It never has a point-in-area index: on the plane its rings are scanned in
+  place, on the sphere from one copy of them in kernel space;
+- a segment tree, per evaluation, only when either side has at least
+  `GEOMETRYOPS_NO_OPTIMIZE_EDGEINTERSECT_NUMVERTS` segments.
+
+A prepared geometry gets all of that for the whole geometry up front, plus the
+indexes (see above and `_indexes_point_in_area`), and an evaluation against it
+then does that work for the other side alone. Measured for a 64-vertex polygon
+against a point: on the plane 0.17 µs unprepared, 1.7 µs to prepare and
+0.08 µs per query after; on the sphere 16 µs unprepared, 37 µs to prepare and
+0.3 µs per query after. Preparing therefore pays from about the twentieth
+evaluation on the plane and the third on the sphere.
+
+Whether to keep prepared geometries around, for instance in a cache per task,
+is the caller's decision; a `PreparedRelate` is safe to share between tasks.
 
 ## Validation
 
@@ -736,9 +772,10 @@ function prepare(alg::RelateNG, a;
     #-- invalid ring fails fast instead of after the expensive locator pass.
     segs_a = extract_segment_strings(geom_a, GEOM_A, nothing)
     edge_tree = _build_prepared_edge_index(m, alg.accelerator, segs_a)
-    validate && _validate_ring_crossings(m, alg.exact, segs_a, edge_tree)
-    #-- force the lazy caches that repeated evaluations reuse
-    _get_locator(geom_a)
+    validate && _validate_ring_crossings(m, alg.exact, geom_a.geom, segs_a, edge_tree)
+    #-- force every lazy cache that an evaluation could otherwise fill, so
+    #-- that no query writes to the prepared geometry
+    _build_lazy_locators!(_get_locator(geom_a), geom_a.geom)
     get_dimension_real(geom_a) == DIM_P && get_unique_points(geom_a)
     return PreparedRelate(alg, a, geom_a, segs_a, edge_tree)
 end
@@ -781,22 +818,22 @@ predicate runs: adjacency and vertex touches are out of scope (see the
 `prepare` docstring), and an exactly-zero orient would otherwise force the
 adaptive exact stage on every adjacent pair.
 =#
-function _validate_ring_crossings(m::Manifold, exact, segs_a, edge_tree)
+function _validate_ring_crossings(m::Manifold, exact, geom, segs_a, edge_tree)
     if edge_tree === nothing
-        _validate_ring_crossings_nested(m, exact, segs_a)
+        _validate_ring_crossings_nested(m, exact, geom, segs_a)
     else
         SpatialTreeInterface.dual_depth_first_search(Extents.intersects, edge_tree, edge_tree) do ia, ib
             ia < ib || return nothing
             (sa, ka) = edge_tree.data[ia]
             (sb, kb) = edge_tree.data[ib]
-            _check_ring_crossing(m, exact, segs_a[sa], ka, segs_a[sb], kb)
+            _check_ring_crossing(m, exact, geom, segs_a[sa], ka, segs_a[sb], kb)
             return nothing
         end
     end
     return nothing
 end
 
-function _validate_ring_crossings_nested(m::Manifold, exact, segs_a)
+function _validate_ring_crossings_nested(m::Manifold, exact, geom, segs_a)
     for si in eachindex(segs_a)
         ssa = segs_a[si]
         ssa.dim == DIM_A || continue
@@ -809,7 +846,7 @@ function _validate_ring_crossings_nested(m::Manifold, exact, segs_a)
                 kb0 = si == sj ? ka + 1 : 1
                 for kb in kb0:(length(ssb.pts) - 1)
                     _segment_envs_disjoint(m, a0, a1, ssb.pts[kb], ssb.pts[kb + 1]) && continue
-                    _check_ring_crossing(m, exact, ssa, ka, ssb, kb)
+                    _check_ring_crossing(m, exact, geom, ssa, ka, ssb, kb)
                 end
             end
         end
@@ -819,7 +856,7 @@ end
 
 # One candidate pair of the validation join: filter (same-element rings,
 # no shared endpoint), confirm (`_edges_cross_properly`), throw.
-function _check_ring_crossing(m::Manifold, exact,
+function _check_ring_crossing(m::Manifold, exact, geom,
         ssa::RelateSegmentString, ka::Integer, ssb::RelateSegmentString, kb::Integer)
     (ssa.dim == DIM_A && ssb.dim == DIM_A && ssa.id == ssb.id) || return nothing
     a0 = ssa.pts[ka]
@@ -831,13 +868,17 @@ function _check_ring_crossing(m::Manifold, exact,
     #-- orients of shared endpoints out of the adaptive exact stage
     (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) && return nothing
     _edges_cross_properly(m, a0, a1, b0, b1; exact) &&
-        _throw_ring_crossing(m, ssa, ka, ssb, kb)
+        _throw_ring_crossing(m, geom, ssa, ka, ssb, kb)
     return nothing
 end
 
-@noinline function _throw_ring_crossing(m::Manifold, ssa, ka, ssb, kb)
-    ia = _input_edge_index(m, ssa, ka)
-    ib = _input_edge_index(m, ssb, kb)
+# `geom` is the prepared geometry the strings were extracted from, needed
+# only to report the crossing in terms of the input's own edge numbering.
+# This runs once, to build an error message, so it is not specialized on the
+# geometry type.
+@noinline function _throw_ring_crossing(m::Manifold, @nospecialize(geom), ssa, ka, ssb, kb)
+    ia = _input_edge_index(m, geom, ssa, ka)
+    ib = _input_edge_index(m, geom, ssb, kb)
     ssa === ssb && ib < ia && ((ia, ib) = (ib, ia))
     ring_desc(ss) = ss.ring_id == 0 ? "the shell" : "hole $(ss.ring_id)"
     place = ssa === ssb ?
@@ -860,8 +901,8 @@ crossing edge's kernel endpoints among the input ring's consecutive vertex
 pairs, in either direction. Falls back to the stored index if the ring or
 pair cannot be found (it always should be). Error-path only.
 =#
-function _input_edge_index(m::Manifold, ss::RelateSegmentString, k::Integer)
-    ring = _extracted_ring(ss)
+function _input_edge_index(m::Manifold, @nospecialize(geom), ss::RelateSegmentString, k::Integer)
+    ring = _extracted_ring(geom, ss)
     ring === nothing && return Int(k)
     e0 = ss.pts[k]
     e1 = ss.pts[k + 1]
@@ -877,8 +918,8 @@ end
 
 # The input ring a ring segment string was extracted from: the `ring_id`-th
 # ring of the `id`-th non-empty atomic element of the input geometry.
-function _extracted_ring(ss::RelateSegmentString)
-    elem, _ = _nth_atomic_element(ss.input_geom.geom, Int(ss.id))
+function _extracted_ring(@nospecialize(geom), ss::RelateSegmentString)
+    elem, _ = _nth_atomic_element(geom, Int(ss.id))
     (elem === nothing || !(GI.trait(elem) isa GI.AbstractPolygonTrait)) && return nothing
     ss.ring_id == 0 && return GI.getexterior(elem)
     for (i, hole) in enumerate(GI.gethole(elem))
@@ -888,10 +929,10 @@ function _extracted_ring(ss::RelateSegmentString)
 end
 
 # The `remaining`-th non-empty atomic element of `geom` in extraction order —
-# the walk of `_extract_segment_strings!`, whose `element_id` counter ticks
+# the walk of `_extract_segment_strings!`, whose `element_id` count ticks
 # once per non-empty atomic element (collections, including Multi* types,
 # recurse). Returns `(element_or_nothing, remaining_after)`.
-function _nth_atomic_element(geom, remaining::Int)
+function _nth_atomic_element(@nospecialize(geom), remaining::Int)
     if GI.trait(geom) isa GI.AbstractGeometryCollectionTrait
         for g in GI.getgeom(geom)
             elem, remaining = _nth_atomic_element(g, remaining)
@@ -937,6 +978,9 @@ This functionality is experimental and may change at any time.
 Tests whether the topological relationship of the prepared geometry to `b`
 satisfies the predicate. Port of the instance method
 `RelateNG.evaluate(Geometry, TopologyPredicate)` in prepared mode.
+
+`b` is not prepared, and is treated as a geometry used once (see
+[`prepare`](@ref)).
 """
 relate_predicate(p::PreparedRelate, predicate::TopologyPredicate, b) =
     evaluate!(p.alg, p.geom_a, b, predicate, p)

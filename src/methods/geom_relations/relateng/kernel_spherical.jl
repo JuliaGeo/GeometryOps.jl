@@ -134,6 +134,14 @@ end
 # Ingest spherical points through `_spherical_kernel_point`, matching extent conversion.
 _kernel_point_type(::Spherical) = UnitSphericalPoint{Float64}
 @inline _to_kernel_point(::Spherical, p) = _spherical_kernel_point(p)
+# The kernel extent (see kernel.jl): a 3D box around unit-sphere coordinates.
+_kernel_extent_type(::Spherical) = Extents.Extent{(:X, :Y, :Z), NTuple{3, NTuple{2, Float64}}}
+_kernel_point_is3d(::Spherical) = true
+@inline _kernel_extent(::Spherical, ext::Extents.Extent) = Extents.Extent(
+    X = (Float64(ext.X[1]), Float64(ext.X[2])), Y = (Float64(ext.Y[1]), Float64(ext.Y[2])),
+    Z = (Float64(ext.Z[1]), Float64(ext.Z[2])))
+_empty_kernel_extent(::Spherical) =
+    Extents.Extent(X = (Inf, -Inf), Y = (Inf, -Inf), Z = (Inf, -Inf))
 
 @inline _widen(lo, hi) = (prevfloat(lo, 4), nextfloat(hi, 4))
 
@@ -504,12 +512,52 @@ CCW in both windings.
 
 `exact` is unused: turn signs always use exact orientation. Normalize vertices because
 `robust_cross_product` requires unit input.
+
+The test keeps no state and, for a ring with nothing to prune (any valid ring), allocates
+nothing: the loop is measured where it is stored, through `_UnitLoop`. It is called once per
+ring of each operand of a query, so a scratch buffer would have to outlive the query to pay
+off, and would then be shared between threads querying one prepared geometry. Only a ring
+with repeated vertices or retraced edges is copied, to prune it.
 =#
 function _ring_is_ccw(::Spherical, ring::Vector; exact)
-    loop = _prune_loop_degeneracies([rk_normalize_usp(p) for p in ring])
+    n = _unpruned_loop_length(ring)
+    n > 0 && return _loop_is_ccw(_UnitLoop(ring, n))
+    return _loop_is_ccw(_prune_loop_degeneracies([rk_normalize_usp(p) for p in ring]))
+end
+
+function _loop_is_ccw(loop)
     n = length(loop)
     n < 3 && return false   # bounds no area (JTS convention for flat rings)
     return _spherical_loop_curvature(loop) >= -(11.25 * eps(Float64) * n)
+end
+
+# The first `n` vertices of `pts`, normalized as they are read.
+struct _UnitLoop{V <: Vector}
+    pts::V
+    n::Int
+end
+Base.length(loop::_UnitLoop) = loop.n
+Base.@propagate_inbounds Base.getindex(loop::_UnitLoop, i::Int) = rk_normalize_usp(loop.pts[i])
+
+# The length of the loop `_prune_loop_degeneracies` would return for the normalized `ring`
+# if that is the ring itself less its closing vertex (nothing to prune), `0` otherwise.
+function _unpruned_loop_length(ring::Vector)
+    len = length(ring)
+    len < 3 && return 0
+    first = before = rk_normalize_usp(ring[1])
+    second = prev = rk_normalize_usp(ring[2])
+    prev == before && return 0                          # AA
+    for i in 3:len
+        v = rk_normalize_usp(ring[i])
+        (v == prev || v == before) && return 0          # AA, ABA
+        before, prev = prev, v
+    end
+    n = prev == first ? len - 1 : len                   # drop the closing vertex
+    n < 3 && return 0
+    #-- retraced edges across the closure
+    last = rk_normalize_usp(ring[n])
+    (second == last || first == rk_normalize_usp(ring[n - 1])) && return 0
+    return n
 end
 
 #=
@@ -546,9 +594,12 @@ end
 
 # Port S2 `TurnAngle` (`s2measures.cc`): return the turn at `b` along `a → b → c`, positive
 # for CCW. Use robust edge normals for magnitude and exact orientation for sign.
-function _sph_turn_angle(a, b, c)
-    angle = _usp_angle(robust_cross_product(a, b), robust_cross_product(b, c))
-    return _rk_orient(True(), a, b, c) > 0 ? angle : -angle
+# `ab` is the normal of the incoming edge, `robust_cross_product(a, b)`. The normal of the
+# outgoing edge is returned too: it is the incoming one of the next turn along a loop.
+function _sph_turn_angle(ab, a, b, c)
+    bc = robust_cross_product(b, c)
+    angle = _usp_angle(ab, bc)
+    return (_rk_orient(True(), a, b, c) > 0 ? angle : -angle), bc
 end
 
 # S2 `Vector3.Angle`: atan2(|u×v|, u·v), stable near both parallel and
@@ -565,11 +616,14 @@ function _spherical_loop_curvature(loop)
     n = length(loop)
     i, dir = _canonical_loop_order(loop)
     at(k) = loop[mod1(k, n)]
-    total = _sph_turn_angle(at(i - dir), at(i), at(i + dir))
+    a, b, c = at(i - dir), at(i), at(i + dir)
+    total, normal = _sph_turn_angle(robust_cross_product(a, b), a, b, c)
     compensation = 0.0
     for _ in 1:(n - 1)
         i += dir
-        angle = _sph_turn_angle(at(i - dir), at(i), at(i + dir)) + compensation
+        a, b, c = b, c, at(i + dir)
+        angle, normal = _sph_turn_angle(normal, a, b, c)
+        angle += compensation
         old_total = total
         total += angle
         compensation = (old_total - total) + angle
@@ -586,15 +640,16 @@ under reversal.
 =#
 function _canonical_loop_order(loop)
     n = length(loop)
-    min_indices = [1]
+    first_min = 1
+    min_vertex = _tup3(loop[1])
     for i in 2:n
-        if _tup3(loop[i]) <= _tup3(loop[min_indices[1]])
-            _tup3(loop[i]) < _tup3(loop[min_indices[1]]) && empty!(min_indices)
-            push!(min_indices, i)
-        end
+        v = _tup3(loop[i])
+        v < min_vertex && ((first_min, min_vertex) = (i, v))
     end
-    best = (min_indices[1], 1)
-    for i in min_indices
+    #-- every occurrence of the minimal vertex is a candidate start
+    best = (first_min, 1)
+    for i in first_min:n
+        _tup3(loop[i]) == min_vertex || continue
         _loop_order_less((i, 1), best, loop) && (best = (i, 1))
         _loop_order_less((i, -1), best, loop) && (best = (i, -1))
     end
@@ -749,14 +804,18 @@ struct SphericalKernelRing
     anchor::Union{Nothing, UnitSphericalPoint{Float64}}
 end
 
-function SphericalKernelRing(m::Spherical, ring; exact, is_hole::Bool = false)
+# `interior_on_left` is the ring's orientation where the caller already has it
+# (`ShellPoints`), `nothing` to work it out here.
+function SphericalKernelRing(m::Spherical, ring; exact, is_hole::Bool = false,
+        interior_on_left::Union{Nothing, Bool} = nothing)
     pts = _ring_kernel_pts(ring)
     n = length(pts)
     n > 1 && pts[end] == pts[1] && (n -= 1)
     ded, n = _drop_repeated_ring_pts(pts, n)
-    interior_on_left = n >= 3 && _ring_interior_on_left(m, ded, is_hole; exact)
+    on_left = n >= 3 && (interior_on_left === nothing ?
+        _ring_interior_on_left(m, ded, is_hole; exact) : interior_on_left)
     anchor = (!m.oriented && n >= 3) ? spherical_exterior_anchor(ded, n) : nothing
-    return SphericalKernelRing(pts, ded, n, interior_on_left, anchor)
+    return SphericalKernelRing(pts, ded, n, on_left, anchor)
 end
 
 # Typed predicate functors keep `spherical_ring_contains` calls specialized without per-call

@@ -37,7 +37,7 @@
 #
 # Both halves of the work are targetable and both are worth eliding: locating
 # every input point is the whole cost of the point half (this is the "which of my
-# points are inside" query), and `_nonpoint_components` deep-copies the entire
+# points are inside" query), and `_nonpoint_components!` deep-copies the entire
 # non-point input through `tuples`. An areal target on a point ∪ polygon skips
 # the first; a point target on the same skips the second.
 function _overlay_mixed_points(m::Manifold, ::Type{T}, op::_OverlayOpCode, a, b, dim_a, dim_b,
@@ -52,7 +52,7 @@ function _overlay_mixed_points(m::Manifold, ::Type{T}, op::_OverlayOpCode, a, b,
 
     if op == OVERLAY_INTERSECTION
         points = _mixed_points(m, T, geom_point, geom_non_point, non_point_dim, true, target; exact)
-        return _dimensional_result(target, result_dim, _NO_COMPONENTS, _NO_COMPONENTS, points)
+        return _dimensional_result(target, result_dim, points)
     elseif op == OVERLAY_UNION || op == OVERLAY_SYMDIFFERENCE
         #-- UNION and SYMDIFFERENCE have the same output: the non-point input
         #-- plus the points lying outside it
@@ -67,7 +67,7 @@ function _overlay_mixed_points(m::Manifold, ::Type{T}, op::_OverlayOpCode, a, b,
         return _dimensional_result(target, result_dim, polys, lines, T[])
     end
     points = _mixed_points(m, T, geom_point, geom_non_point, non_point_dim, false, target; exact)
-    return _dimensional_result(target, result_dim, _NO_COMPONENTS, _NO_COMPONENTS, points)
+    return _dimensional_result(target, result_dim, points)
 end
 
 # The input points the op keeps: those covered by the non-point input, or those
@@ -77,16 +77,19 @@ function _mixed_points(m::Manifold, ::Type{T}, geom_point, geom_non_point,
         non_point_dim::Integer, is_covered::Bool, target; exact) where {T}
     _target_needs_dim(target, 0) || return T[]
     locator = _mixed_point_locator(m, geom_non_point, non_point_dim; exact)
-    return _find_points(locator, _point_map(m, T, geom_point), is_covered)
+    return _find_points(locator, geom_non_point, _point_map(m, T, geom_point), is_covered)
 end
 
 # The non-point input's components as `(polys, lines)`, one of which is always
 # empty — and both are when the target excludes the non-point dimension.
 function _mixed_components(m::Manifold, ::Type{T}, geom_non_point, non_point_dim::Integer,
         target) where {T}
-    comps = _target_needs_dim(target, non_point_dim) ?
-        _nonpoint_components(m, T, geom_non_point) : _NO_COMPONENTS
-    return non_point_dim == 2 ? (comps, _NO_COMPONENTS) : (_NO_COMPONENTS, comps)
+    polys, lines = _result_poly_type(T)[], _result_line_type(T)[]
+    if _target_needs_dim(target, non_point_dim)
+        non_point_dim == 2 ? _nonpoint_components!(polys, m, T, geom_non_point) :
+                             _nonpoint_components!(lines, m, T, geom_non_point)
+    end
+    return polys, lines
 end
 
 # Port of `createLocator`.
@@ -94,12 +97,18 @@ _mixed_point_locator(m::Manifold, geom, dim::Integer; exact) =
     dim == 2 ? IndexedPointInAreaLocator(m, geom; exact) :
                RelatePointLocator(m, geom; exact)
 
+# A `RelatePointLocator` reads a line's coordinates from the geometry it was
+# built on, which it does not hold; the area locator owns its index.
+_mixed_locate(locator::IndexedPointInAreaLocator, geom, k) = locate(locator, k)
+_mixed_locate(locator::RelatePointLocator, geom, k) = locate(locator, geom, k)
+
 # Port of `findPoints` + `hasLocation` + `createPoints`. The keys of
 # `_PointMap` are kernel points, which is what both locators consume.
-function _find_points(locator, coords::_PointMap{P, T}, is_covered::Bool) where {P, T}
+function _find_points(locator, geom_non_point, coords::_PointMap{P, T},
+        is_covered::Bool) where {P, T}
     out = T[]
     for k in coords.keys
-        is_exterior = locate(locator, k) == LOC_EXTERIOR
+        is_exterior = _mixed_locate(locator, geom_non_point, k) == LOC_EXTERIOR
         (is_covered ? !is_exterior : is_exterior) && push!(out, coords.coords[k])
     end
     return out
@@ -112,20 +121,24 @@ end
 # rebuilds each ring/linestring from `first(points)` and so cannot represent an
 # empty component (`MULTILINESTRING ((10 10, 20 20), EMPTY)`, TestNGOverlayEmpty
 # case 9, is exactly that input).
-function _nonpoint_components(m::Manifold, ::Type{T}, geom) where {T}
-    _ov_isempty(geom) && return _NO_COMPONENTS
+function _nonpoint_components!(out::Vector, m::Manifold, ::Type{T}, geom) where {T}
+    _ov_isempty(geom) && return out
     t = GI.trait(geom)
     if t isa GI.MultiPolygonTrait || t isa GI.MultiLineStringTrait
-        return [_output_component(m, T, c) for c in GI.getgeom(geom) if !_ov_isempty(c)]
+        for c in GI.getgeom(geom)
+            _ov_isempty(c) || push!(out, _output_component(m, T, c))
+        end
+    else
+        push!(out, _output_component(m, T, geom))
     end
-    return [_output_component(m, T, geom)]
+    return out
 end
 
 # One input component rebuilt in the engine's output point type — the copy that
 # stands in for JTS's `copyNonPoint`, and the only place in the engine where a
 # result geometry is made from input coordinates rather than from arrangement
-# nodes. It has to agree with `_Result*` exactly, because `_typed` and the
-# `GeometryCollection` element Union both reject anything else.
+# nodes. It has to agree with `_Result*` exactly: the component lists are typed
+# with those, and `push!` onto them rejects anything else.
 #
 # The lon/lat row goes through `tuples`, unchanged. The xyz row converts each
 # vertex with the manifold's own ingest (`_to_kernel_point`), which is precisely
@@ -138,6 +151,6 @@ _output_component(m::Manifold, ::Type{<:UnitSphericalPoint}, geom) =
     end
 
 #-- `copyNonPoint` is not a separate function here: Java copies because its
-#-- precision-reduction step may have aliased the input, and `_nonpoint_components`
+#-- precision-reduction step may have aliased the input, and `_nonpoint_components!`
 #-- (whose `tuples` is that copy) already does the job, with `_dimensional_result`
 #-- picking the atomic-vs-multi form exactly as `copyNonPoint` did.

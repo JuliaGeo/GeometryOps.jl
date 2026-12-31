@@ -111,7 +111,7 @@ function _overlay_points(m::Manifold, ::Type{T}, op::_OverlayOpCode, a, b,
         _points_difference!(result, map_a, map_b)
         _points_difference!(result, map_b, map_a)
     end
-    return _dimensional_result(target, 0, _NO_COMPONENTS, _NO_COMPONENTS, result)
+    return _dimensional_result(target, 0, result)
 end
 
 function _points_intersection!(result, map_a::_PointMap, map_b::_PointMap)

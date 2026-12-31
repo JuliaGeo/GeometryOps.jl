@@ -82,11 +82,18 @@ end
     tri = GI.Polygon([[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (0.0, 0.0)]])
 
     planar = GO.IndexedPointInAreaLocator(Planar(), tri; exact = True())
-    @test fieldtype(typeof(planar), :index) == Union{Nothing, GO._PIAIndex}
+    # the locator type is fixed by the manifold and the `exact` flag alone,
+    # so containers of locators (the point locator's per-element cache,
+    # OverlayNG's lazy locator slots) have a concrete element type
+    @test typeof(planar) === GO.IndexedPointInAreaLocator{typeof(Planar()), typeof(True())}
+    @test isconcretetype(typeof(planar))
+    @test planar.index isa GO._PIAIndex
     @test @inferred(GO.locate(planar, (1.0, 1.0))) == GO.LOC_INTERIOR
 
     spherical = GO.IndexedPointInAreaLocator(Spherical(), tri; exact = True())
-    @test fieldtype(typeof(spherical), :index) == Union{Nothing, GO._SphPIAIndex}
+    @test typeof(spherical) === GO.IndexedPointInAreaLocator{typeof(Spherical()), typeof(True())}
+    @test isconcretetype(typeof(spherical))
+    @test spherical.index isa GO._SphPIAIndex
     q = GO._to_kernel_point(Spherical(), GI.Point(1.0, 1.0))
     @test @inferred(GO.locate(spherical, q)) == GO.LOC_INTERIOR
 end
@@ -120,13 +127,13 @@ function check_prepared_agreement(geom, pts)
     for pt in pts
         # unprepared = direct ring loop, prepared = indexed locator — a true
         # indexed-vs-simple differential on every query
-        GO.locate(loc_prep, pt) == GO.locate(loc_unprep, pt) || (n_mismatch += 1)
-        GO.locate_with_dim(loc_prep, pt) == GO.locate_with_dim(loc_unprep, pt) || (n_mismatch += 1)
+        GO.locate(loc_prep, geom, pt) == GO.locate(loc_unprep, geom, pt) || (n_mismatch += 1)
+        GO.locate_with_dim(loc_prep, geom, pt) == GO.locate_with_dim(loc_unprep, geom, pt) || (n_mismatch += 1)
     end
     @test n_mismatch == 0
     # cache sanity: prepared mode built (at most) one locator per polygonal
     # element; unprepared mode never builds one
-    @test length(loc_prep.poly_locator) == length(loc_prep.polygons)
+    @test length(loc_prep.poly_locator) == loc_prep.num_polygons
     @test all(isnothing, loc_unprep.poly_locator)
 end
 

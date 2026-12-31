@@ -205,10 +205,18 @@ amortize the build) it locates by the exact ring scan over the cached
 rings. The `polys` vector is empty on `Planar`, where the corresponding
 roles are played by `index` and the implicit EXTERIOR at the ray's far end.
 """
-struct IndexedPointInAreaLocator{M <: Manifold, E, I}
+struct IndexedPointInAreaLocator{M <: Manifold, E}
     m::M
     exact::E
-    index::Union{Nothing, I}
+    #-- the manifold decides which index can be stored here (`_PIAIndex` on
+    #-- `Planar`, `_SphPIAIndex` on `Spherical`). It is a field-level union
+    #-- rather than a type parameter so that `IndexedPointInAreaLocator{M, E}`
+    #-- is a concrete type: the containers that cache these locators (the
+    #-- `RelatePointLocator` slots, the OverlayNG `Ref`s) name it with those
+    #-- two parameters, and a third, free parameter would leave their element
+    #-- type abstract and every `locate` through them dynamically dispatched.
+    #-- `locate` narrows the union once per query (`_pia_index`).
+    index::Union{Nothing, _PIAIndex, _SphPIAIndex}
     polys::Vector{_SphPolyRings}
     #-- spherical parity anchor: the reference-arc far end (a pole whose
     #-- location the exact scan computed at build) and its location.
@@ -218,25 +226,20 @@ struct IndexedPointInAreaLocator{M <: Manifold, E, I}
     anchor_loc::Int8
 end
 
-# `M` determines the only index representation that can be stored.  Keep `I`
-# as a derived type parameter so each manifold compiles only its reachable
-# search implementation; the explicit outer constructors also cover an empty
-# locator, where `nothing` cannot infer `I` on its own.
-function IndexedPointInAreaLocator(m::M, exact::E, index::Union{Nothing, _PIAIndex},
-        polys::Vector{_SphPolyRings}, anchor::UnitSphericalPoint{Float64},
-        anchor_loc::Int8) where {M <: Planar, E}
-    return IndexedPointInAreaLocator{M, E, _PIAIndex}(
-        m, exact, index, polys, anchor, anchor_loc)
-end
+# The index a locator on manifold `M` holds, narrowed from the field union so
+# each manifold compiles only its own tree search; `nothing` when none was
+# built (an empty element, or a locator built with `indexed = false`).
+@inline _pia_index(loc::IndexedPointInAreaLocator{<:Planar}) =
+    (index = loc.index; index isa _PIAIndex ? index : nothing)
+@inline _pia_index(loc::IndexedPointInAreaLocator{<:Spherical}) =
+    (index = loc.index; index isa _SphPIAIndex ? index : nothing)
 
-function IndexedPointInAreaLocator(m::M, exact::E, index::Union{Nothing, _SphPIAIndex},
-        polys::Vector{_SphPolyRings}, anchor::UnitSphericalPoint{Float64},
-        anchor_loc::Int8) where {M <: Spherical, E}
-    return IndexedPointInAreaLocator{M, E, _SphPIAIndex}(
-        m, exact, index, polys, anchor, anchor_loc)
-end
-
-function IndexedPointInAreaLocator(m::Planar, geom; exact)
+# With `indexed = false` a planar locator holds nothing: it only records that
+# its element is to be scanned directly, which its owner does with the
+# geometry (`_scans_geometry`), and `locate` on it is not meaningful.
+function IndexedPointInAreaLocator(m::Planar, geom; exact, indexed::Bool = true, shell = nothing)
+    indexed || return IndexedPointInAreaLocator(m, exact, nothing, _SphPolyRings[],
+        _SPH_SOUTH_POLE, LOC_EXTERIOR)
     exts = _PIAExtent[]
     segs = _PIASegment[]
     n = GI.npoint(geom)
@@ -246,9 +249,11 @@ function IndexedPointInAreaLocator(m::Planar, geom; exact)
     return IndexedPointInAreaLocator(m, exact, index, _SphPolyRings[], _SPH_SOUTH_POLE, LOC_EXTERIOR)
 end
 
-function IndexedPointInAreaLocator(m::Spherical, geom; exact, indexed::Bool = true)
+# `shell` is the `ShellPoints` of `geom`, a polygon, if its `RelateGeometry`
+# kept them: the shell is then not oriented a second time.
+function IndexedPointInAreaLocator(m::Spherical, geom; exact, indexed::Bool = true, shell = nothing)
     polys = _SphPolyRings[]
-    _sph_rings_add_geom!(polys, m, GI.trait(geom), geom; exact)
+    _sph_rings_add_geom!(polys, m, GI.trait(geom), geom; exact, shell)
     anchor, anchor_loc = _SPH_SOUTH_POLE, LOC_EXTERIOR
     index = nothing
     if indexed && !isempty(polys)
@@ -267,7 +272,7 @@ The location (`LOC_*` code) of point `p` in the locator's areal geometry.
 Port of `IndexedPointInAreaLocator.locate`.
 """
 function locate(loc::IndexedPointInAreaLocator{<:Planar}, p)
-    index = loc.index
+    index = _pia_index(loc)
     index === nothing && return LOC_EXTERIOR   #-- IntervalIndexedGeometry.isEmpty
     rcc = RayCrossingCounter(loc.m, p; exact = loc.exact)
     y = rcc.p[2]
@@ -281,12 +286,12 @@ function locate(loc::IndexedPointInAreaLocator{<:Planar}, p)
 end
 
 function locate(loc::IndexedPointInAreaLocator{<:Spherical}, p)
-    index = loc.index
+    index = _pia_index(loc)
     #-- signed-zero-normalize an already-kernel point: the index longitudes
     #-- come from normalized vertices, and atan(-0.0, x<0) is -π, not π
     q = p isa UnitSphericalPoint{Float64} ? _node_point(p) : _to_kernel_point(loc.m, p)
     #-- scan mode: unindexed (unprepared), empty, or both poles on boundary
-    index isa _SphPIAIndex ||
+    index === nothing &&
         return _sph_scan_locate(loc.m, loc.polys, q; exact = loc.exact)
     if q[1] == 0.0 && q[2] == 0.0
         #-- on the polar axis: the anchor itself answers from the stored
@@ -337,16 +342,17 @@ function _sph_locate_in_poly(m::Spherical, pr::_SphPolyRings, p; exact)
     return LOC_INTERIOR
 end
 
-function _sph_rings_add_geom!(polys, m::Spherical, ::GI.PolygonTrait, poly; exact)
+function _sph_rings_add_geom!(polys, m::Spherical, ::GI.PolygonTrait, poly; exact, shell = nothing)
     GI.isempty(poly) && return nothing
-    shell = SphericalKernelRing(m, GI.getexterior(poly); exact)
+    shell = SphericalKernelRing(m, GI.getexterior(poly); exact,
+        interior_on_left = shell === nothing ? nothing : shell.interior_on_left)
     holes = [SphericalKernelRing(m, h; exact, is_hole = true)
              for h in GI.gethole(poly) if !GI.isempty(h)]
     push!(polys, _SphPolyRings(shell, holes))
     return nothing
 end
 
-function _sph_rings_add_geom!(polys, m::Spherical, ::GI.MultiPolygonTrait, mp; exact)
+function _sph_rings_add_geom!(polys, m::Spherical, ::GI.MultiPolygonTrait, mp; exact, shell = nothing)
     for poly in GI.getgeom(mp)
         _sph_rings_add_geom!(polys, m, GI.trait(poly), poly; exact)
     end
