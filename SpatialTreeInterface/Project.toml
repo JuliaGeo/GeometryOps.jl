@@ -1,7 +1,7 @@
 name = "SpatialTreeInterface"
 uuid = "bf42099b-6274-40f2-a94d-272408263a4f"
 authors = ["Anshul Singhvi <anshulsinghvi@gmail.com>", "and contributors"]
-version = "1.0.0"
+version = "1.0.1"
 
 [deps]
 Extents = "411431e0-e8b7-467b-b5e0-f676ba4f2910"

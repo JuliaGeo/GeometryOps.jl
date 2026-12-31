@@ -1,7 +1,7 @@
 name = "UnitSphericalGeometryCore"
 uuid = "374d2b58-edf9-4f97-868a-42ae1c074d0a"
 authors = ["Anshul Singhvi <anshulsinghvi@gmail.com>", "and contributors"]
-version = "0.1.0"
+version = "0.1.1"
 
 [deps]
 CoordinateTransformations = "150eb455-5306-5404-9cee-2592286d6298"
