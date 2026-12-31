@@ -73,9 +73,15 @@ The `SpatialTreeInterface.LoopStateMachine` submodule lets the callback `f` stee
 - `Action(:full_return, x)` - make the function running the loop return the `Action` itself, which propagates out of every enclosing `@controlflow` - i.e. out of a whole recursive traversal.  Use it to stop a tree query as soon as the first hit is found.
 
 ```julia example=true
+import Extents
+import SpatialTreeInterface as STI
+using SortTileRecursiveTree: STRtree
 using SpatialTreeInterface.LoopStateMachine: Action
 
-first_hit = SpatialTreeInterface.depth_first_search(Base.Fix1(Extents.intersects, ext), tree) do i
+tree = STRtree([Extents.Extent(X = (x, x + 1), Y = (y, y + 1)) for x in 1:10, y in 1:10])
+ext = Extents.Extent(X = (3, 4), Y = (3, 4))
+
+first_hit = STI.depth_first_search(Base.Fix1(Extents.intersects, ext), tree) do i
     return Action(:full_return, i)
 end
 first_hit.x   # the first matching index
