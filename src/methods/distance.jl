@@ -298,9 +298,7 @@ of the curve, even if it isn't explicitly repeated.
 function _distance_curve(::Type{T}, point, curve; close_curve = false) where T
     # see if linear ring has explicitly repeated last point in coordinates
     np = GI.npoint(curve)
-    first_last_equal = equals(GI.getpoint(curve, 1), GI.getpoint(curve, np))
-    close_curve &= first_last_equal
-    np -= first_last_equal ? 1 : 0 
+    close_curve = close_curve && !equals(GI.getpoint(curve, 1), GI.getpoint(curve, np))
     # find minimum distance
     min_dist = typemax(T)
     p1 = GI.getpoint(curve, close_curve ? np : 1)
