@@ -58,4 +58,5 @@ SpatialTreeInterface = {path = "../SpatialTreeInterface"}
 UnitSphericalGeometryCore = {path = "../UnitSphericalGeometryCore"}
 
 [compat]
+CoordinateTransformations = "0.6.4"
 DocumenterVitepress = ">=0.2.1"
