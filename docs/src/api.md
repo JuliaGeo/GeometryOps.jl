@@ -39,6 +39,7 @@ within
 ```@docs
 equals
 centroid
+point_on_surface
 distance
 signed_distance
 area
