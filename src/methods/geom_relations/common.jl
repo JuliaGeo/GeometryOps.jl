@@ -55,6 +55,17 @@ for f in (:coveredby, :crosses, :disjoint, :touches, :within)
     end
 end
 
+# The multi-geometry methods specialize the first trait independently of the
+# extent forwarding methods. Resolve their intersection by converting the
+# extent to a polygon before dispatching to the geometry relation.
+for f in (:coveredby, :disjoint, :touches, :within)
+    _f = Symbol(:_, f)
+    @eval $_f(m::Manifold,
+        t1::Union{GI.MultiPointTrait, GI.AbstractMultiCurveTrait, GI.MultiPolygonTrait, GI.GeometryCollectionTrait}, g1,
+        ::GI.RectangleTrait, e::Extents.Extent; kw...) =
+        $_f(m, t1, g1, GI.PolygonTrait(), extent_to_polygon(e); kw...)
+end
+
 #= The one relation still without a manifold: `overlaps` runs on its own planar
 helpers rather than the shared processors, so its forwarding methods take no
 manifold either. =#

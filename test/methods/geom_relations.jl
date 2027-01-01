@@ -619,3 +619,40 @@ end
     @test GO.crosses(nt_line_a, nt_line_b) == GO.crosses(line_a, line_b)
     @test GO.overlaps(nt_poly_overlap1, nt_poly_overlap2) == GO.overlaps(poly_overlap1, poly_overlap2)
 end
+
+@testset "Mixed Extent and multi-geometry relations (#531)" begin
+    ext = Extent(X=(0.0, 2.0), Y=(0.0, 2.0))
+    box = GO.extent_to_polygon(ext)
+    line = GI.LineString([(0.5, 0.5), (1.5, 1.5)])
+    outside = GI.LineString([(3.0, 3.0), (4.0, 4.0)])
+    boundary = GI.LineString([(2.0, 0.5), (2.0, 1.5)])
+    crossing = GI.LineString([(0.5, 0.5), (3.0, 1.5)])
+    polygon = GI.Polygon([[(0.5, 0.5), (1.0, 0.5), (1.0, 1.0), (0.5, 1.0), (0.5, 0.5)]])
+    inside = GI.MultiLineString([line])
+
+    @test GO.intersects(inside, ext)
+    @test GO.contains(ext, inside)
+    @test GO.intersects(GO.Planar(), inside, ext)
+    @test GO.contains(GO.Planar(), ext, inside)
+    @test GO.intersects(line, ext) == GO.intersects(line, box) == true
+    @test GO.contains(ext, line) == GO.contains(box, line) == true
+    @test GO.disjoint(ext, Extent(X=(3.0, 4.0), Y=(3.0, 4.0)))
+    @test GO.coveredby(ext, ext) == Extents.coveredby(ext, ext)
+
+    geoms = (
+        inside,
+        GI.MultiLineString([line, outside]),
+        GI.MultiLineString([outside]),
+        GI.MultiLineString([boundary]),
+        GI.MultiLineString([crossing]),
+        GI.MultiPoint([(0.5, 0.5), (3.0, 3.0)]),
+        GI.MultiPolygon([polygon]),
+        GI.GeometryCollection([line, GI.Point(0.5, 0.5), polygon]),
+        GI.GeometryCollection([inside, GI.MultiPoint([(0.5, 0.5), (1.0, 1.0)])]),
+    )
+    for geom in geoms, predicate in (GO.intersects, GO.disjoint, GO.within,
+            GO.contains, GO.coveredby, GO.covers, GO.touches)
+        @test predicate(geom, ext) == predicate(geom, box) == predicate(GO.GEOS(), geom, box)
+        @test predicate(ext, geom) == predicate(box, geom) == predicate(GO.GEOS(), box, geom)
+    end
+end
