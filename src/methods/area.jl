@@ -265,7 +265,7 @@ end
 
 
 # Compute signed area of a ring using streaming iteration (no allocation)
-function _naive_triangulated_spherical_ring_area(method::SphericalTriangleAreaMethod, trait::GI.AbstractCurveTrait, ring, T)
+function _naive_triangulated_spherical_ring_area(method::SphericalTriangleAreaMethod, trait::GI.AbstractCurveTrait, ring, ::Type{T}) where T
     GI.npoint(trait, ring) < 3 && return zero(T)
     # Get first point and remaining points
     p1_geo, rest = Iterators.peel(GI.getpoint(trait, ring))
